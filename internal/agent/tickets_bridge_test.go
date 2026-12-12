@@ -1,0 +1,159 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cardivore/internal/store"
+)
+
+func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	defer st.Close()
+	projDir := t.TempDir()
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "TestProj", Folder: projDir})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	chat, err := st.CreateChat(proj.ID, "Approval Chat", "gemini", "neon", "high")
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	r := NewRunner(st)
+	r.mu.Lock()
+	r.active["run-1"] = activeRun{cancel: func() {}, chatID: chat.ID}
+	r.mu.Unlock()
+
+	events := make(chan StreamEvent, 16)
+	BindEmitter(r, func(ev StreamEvent) {
+		events <- ev
+	})
+	baseURL := r.ensureBridge()
+	if baseURL == "" {
+		t.Fatalf("expected non-empty bridge URL")
+	}
+
+	// 1) Create ticket without approval.
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/tickets", bytes.NewBufferString(`{"title":"Build API"}`))
+	req.Header.Set("X-Cardivore-Project", proj.ID)
+	req.Header.Set("X-Cardivore-Run", "run-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /tickets failed: err=%v resp=%v", err, resp)
+	}
+	var created store.Ticket
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+
+	// 2) Move to in_progress executes immediately without approval.
+	req, _ = http.NewRequest(http.MethodPatch, baseURL+"/tickets/"+created.ID, bytes.NewBufferString(`{"status":"in_progress"}`))
+	req.Header.Set("X-Cardivore-Run", "run-1")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH in_progress failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	// 3) Move to done returns 202 Accepted immediately (non-blocking) and persists the approval in SQLite.
+	req, _ = http.NewRequest(http.MethodPatch, baseURL+"/tickets/"+created.ID, bytes.NewBufferString(`{"status":"done"}`))
+	req.Header.Set("X-Cardivore-Run", "run-1")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted for non-blocking approval, got err=%v resp=%v", err, resp)
+	}
+	var queued struct {
+		PendingApproval bool   `json:"pendingApproval"`
+		ApprovalID      string `json:"approvalId"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&queued)
+	resp.Body.Close()
+	if !queued.PendingApproval || queued.ApprovalID == "" {
+		t.Fatalf("expected pendingApproval response with approvalId, got %+v", queued)
+	}
+
+	// Ticket must still be in_progress until user accepts, and approval must be persisted on the chat.
+	ticketBefore, err := st.GetTicket(created.ID)
+	if err != nil || ticketBefore.Status != store.StatusInProgress {
+		t.Fatalf("expected ticket to remain in_progress before approval, got %+v err=%v", ticketBefore, err)
+	}
+	detail, err := st.GetChat(chat.ID)
+	if err != nil || len(detail.PendingApprovals) != 1 {
+		t.Fatalf("expected 1 persisted approval on chat, got %+v err=%v", detail.PendingApprovals, err)
+	}
+
+	// 4) Even a brand-new Runner (simulating an app restart) can resolve the approval and execute the move.
+	restarted := NewRunner(st)
+	if err := restarted.ResolveApproval(queued.ApprovalID, true); err != nil {
+		t.Fatalf("ResolveApproval(true): %v", err)
+	}
+	ticketAfter, err := st.GetTicket(created.ID)
+	if err != nil || ticketAfter.Status != store.StatusDone {
+		t.Fatalf("expected ticket status done after acceptance, got %+v err=%v", ticketAfter, err)
+	}
+	detail, err = st.GetChat(chat.ID)
+	if err != nil || len(detail.PendingApprovals) != 0 {
+		t.Fatalf("expected approval to be deleted once answered, got %+v err=%v", detail.PendingApprovals, err)
+	}
+
+	// 5) Denying a delete approval removes the prompt and leaves the ticket intact.
+	req, _ = http.NewRequest(http.MethodDelete, baseURL+"/tickets/"+created.ID, nil)
+	req.Header.Set("X-Cardivore-Run", "run-1")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted for delete approval, got err=%v resp=%v", err, resp)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&queued)
+	resp.Body.Close()
+	if err := restarted.ResolveApproval(queued.ApprovalID, false); err != nil {
+		t.Fatalf("ResolveApproval(false): %v", err)
+	}
+	if _, err := st.GetTicket(created.ID); err != nil {
+		t.Fatalf("expected ticket to remain after denying delete, err=%v", err)
+	}
+	detail, _ = st.GetChat(chat.ID)
+	if len(detail.PendingApprovals) != 0 {
+		t.Fatalf("expected delete approval to be deleted after denial, got %+v", detail.PendingApprovals)
+	}
+}
+
+func TestBuildTicketPromptPrefixIncludesInProgressRule(t *testing.T) {
+	prefix := buildTicketPromptPrefix(nil, "proj-1", nil, "http://127.0.0.1:9999", "run-1")
+	if !strings.Contains(prefix, "in_progress") {
+		t.Fatalf("expected harness prompt prefix to instruct moving tickets to in_progress, got:\n%s", prefix)
+	}
+	if !strings.Contains(prefix, `update_ticket`) {
+		t.Fatalf("expected harness prompt prefix to instruct using MCP update_ticket tool, got:\n%s", prefix)
+	}
+	if !strings.Contains(prefix, "list_projects") || !strings.Contains(prefix, "delete_ticket") {
+		t.Fatalf("expected harness prompt prefix to list Cardivore project and ticket MCP tools, got:\n%s", prefix)
+	}
+	if strings.Contains(prefix, "Invoke-RestMethod") || strings.Contains(prefix, "PATCH /tickets") {
+		t.Fatalf("expected harness prompt prefix to replace REST API instructions with MCP tools, got:\n%s", prefix)
+	}
+}
+
+func TestRunnerCancelAllStopsAllActiveRuns(t *testing.T) {
+	r := NewRunner(nil)
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	r.mu.Lock()
+	r.active["run-1"] = activeRun{cancel: cancel1, chatID: "c1"}
+	r.active["run-2"] = activeRun{cancel: cancel2, chatID: "c2"}
+	r.mu.Unlock()
+
+	r.CancelAll()
+
+	if ctx1.Err() == nil || ctx2.Err() == nil {
+		t.Fatalf("expected all active contexts to be cancelled")
+	}
+}

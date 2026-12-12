@@ -1,0 +1,325 @@
+package store
+
+import "errors"
+
+var (
+	ErrNotFound        = errors.New("not found")
+	ErrInvalidInput    = errors.New("invalid input")
+	ErrDuplicateFolder = errors.New("a project already occupies this folder")
+)
+
+type TicketStatus string
+
+const (
+	StatusTodo       TicketStatus = "todo"
+	StatusBlocked    TicketStatus = "blocked"
+	StatusInProgress TicketStatus = "in_progress"
+	StatusCancelled  TicketStatus = "cancelled"
+	StatusDone       TicketStatus = "done"
+)
+
+func (s TicketStatus) Valid() bool {
+	switch s {
+	case StatusTodo, StatusBlocked, StatusInProgress, StatusCancelled, StatusDone:
+		return true
+	default:
+		return false
+	}
+}
+
+type TicketImportance string
+
+const (
+	ImportanceValuable  TicketImportance = "valuable"
+	ImportanceImportant TicketImportance = "important"
+	ImportanceCrucial   TicketImportance = "crucial"
+)
+
+func (i TicketImportance) Valid() bool {
+	switch i {
+	case ImportanceValuable, ImportanceImportant, ImportanceCrucial:
+		return true
+	default:
+		return false
+	}
+}
+
+type TicketUrgency string
+
+const (
+	UrgencyLater    TicketUrgency = "later"
+	UrgencyThisWeek TicketUrgency = "this_week"
+	UrgencyToday    TicketUrgency = "today"
+	UrgencyASAP     TicketUrgency = "asap"
+)
+
+func (u TicketUrgency) Valid() bool {
+	switch u {
+	case UrgencyLater, UrgencyThisWeek, UrgencyToday, UrgencyASAP:
+		return true
+	default:
+		return false
+	}
+}
+
+type ProjectStatus string
+
+const (
+	ProjectStatusIndefinite ProjectStatus = "indefinite"
+	ProjectStatusTodo       ProjectStatus = "todo"
+	ProjectStatusBlocked    ProjectStatus = "blocked"
+	ProjectStatusInProgress ProjectStatus = "in_progress"
+	ProjectStatusCancelled  ProjectStatus = "cancelled"
+	ProjectStatusDone       ProjectStatus = "done"
+)
+
+func (s ProjectStatus) Valid() bool {
+	switch s {
+	case ProjectStatusIndefinite, ProjectStatusTodo, ProjectStatusBlocked, ProjectStatusInProgress, ProjectStatusCancelled, ProjectStatusDone:
+		return true
+	default:
+		return false
+	}
+}
+
+type Project struct {
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	Folder        string        `json:"folder"`
+	Status        ProjectStatus `json:"status"`
+	Description   string        `json:"description"`
+	Documentation string        `json:"documentation"`
+	Context       string        `json:"context"`
+	CreatedAt     string        `json:"createdAt"`
+	UpdatedAt     string        `json:"updatedAt"`
+}
+
+type CreateProjectInput struct {
+	Name          string        `json:"name"`
+	Folder        string        `json:"folder"`
+	Status        ProjectStatus `json:"status"`
+	Description   string        `json:"description"`
+	Documentation string        `json:"documentation"`
+	Context       string        `json:"context"`
+}
+
+type UpdateProjectInput struct {
+	Name          string        `json:"name"`
+	Folder        string        `json:"folder"`
+	Status        ProjectStatus `json:"status"`
+	Description   string        `json:"description"`
+	Documentation string        `json:"documentation"`
+	Context       string        `json:"context"`
+}
+
+// ProjectPage represents one markdown knowledge base page belonging to a project.
+type ProjectPage struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Slug      string `json:"slug"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	IsIndex   bool   `json:"isIndex"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type UpsertProjectPageInput struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	Author  string `json:"author,omitempty"`
+}
+
+// ProjectPageRevisionSummary is one lightweight commit row in the knowledge base edit history.
+type ProjectPageRevisionSummary struct {
+	ID           string `json:"id"`
+	ProjectID    string `json:"projectId"`
+	PageID       string `json:"pageId"`
+	PageTitle    string `json:"pageTitle"`
+	Action       string `json:"action"` // created | updated | deleted | restored
+	Author       string `json:"author"` // user | agent
+	BeforeTitle  string `json:"beforeTitle"`
+	AfterTitle   string `json:"afterTitle"`
+	LinesAdded   int    `json:"linesAdded"`
+	LinesRemoved int    `json:"linesRemoved"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// ProjectPageRevision includes full before/after markdown snapshots for git-style diff rendering.
+type ProjectPageRevision struct {
+	ProjectPageRevisionSummary
+	BeforeContent string `json:"beforeContent"`
+	AfterContent  string `json:"afterContent"`
+}
+
+// Ticket represents either a top-level project task (ParentID == nil) or a flat leaf subtask (ParentID != nil).
+// Subtasks cannot have subtasks of their own, direct prompts, or prompt history.
+type Ticket struct {
+	ID            string           `json:"id"`
+	ProjectID     string           `json:"projectId"`
+	ParentID      *string          `json:"parentId"`
+	Title         string           `json:"title"`
+	Status        TicketStatus     `json:"status"`
+	Importance    TicketImportance `json:"importance"`
+	Urgency       TicketUrgency    `json:"urgency"`
+	Description   string           `json:"description"`
+	Documentation string           `json:"documentation"`
+	Context       string           `json:"context"`
+	CreatedAt     string           `json:"createdAt"`
+	UpdatedAt     string           `json:"updatedAt"`
+	ClosedAt      string           `json:"closedAt"`
+}
+
+type CreateTicketInput struct {
+	ProjectID     string           `json:"projectId"`
+	ParentID      *string          `json:"parentId"`
+	Title         string           `json:"title"`
+	Status        TicketStatus     `json:"status"`
+	Importance    TicketImportance `json:"importance"`
+	Urgency       TicketUrgency    `json:"urgency"`
+	Description   string           `json:"description"`
+	Documentation string           `json:"documentation"`
+	Context       string           `json:"context"`
+}
+
+type UpdateTicketInput struct {
+	ParentID      *string          `json:"parentId"`
+	Title         string           `json:"title"`
+	Status        TicketStatus     `json:"status"`
+	Importance    TicketImportance `json:"importance"`
+	Urgency       TicketUrgency    `json:"urgency"`
+	Description   string           `json:"description"`
+	Documentation string           `json:"documentation"`
+	Context       string           `json:"context"`
+}
+
+// PromptEntry stores one prompt interaction scoped strictly to either a project or a top-level ticket.
+type PromptEntry struct {
+	ID        string  `json:"id"`
+	ProjectID *string `json:"projectId"`
+	TicketID  *string `json:"ticketId"`
+	Prompt    string  `json:"prompt"`
+	Response  string  `json:"response"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+// ChatSummary represents one project-scoped chat session shown in global chat history.
+type ChatSummary struct {
+	ID             string `json:"id"`
+	ProjectID      string `json:"projectId"`
+	ConversationID string `json:"conversationId"`
+	Title          string `json:"title"`
+	ProviderID     string `json:"providerId"`
+	ModelID        string `json:"modelId"`
+	Effort         string `json:"effort"`
+	WorkDir        string `json:"workDir"`
+	Pinned         bool   `json:"pinned"`
+	CreatedAt      string `json:"createdAt"`
+	UpdatedAt      string `json:"updatedAt"`
+}
+
+// ChatAttachment describes an image attached to a user chat prompt.
+type ChatAttachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	FileName string `json:"fileName"`
+	MimeType string `json:"mimeType"`
+	URL      string `json:"url"`
+}
+
+// ChatMessageRecord stores one user or assistant message inside a chat session.
+type ChatMessageRecord struct {
+	ID              string  `json:"id"`
+	ChatID          string  `json:"chatId"`
+	Role            string  `json:"role"` // "user" | "assistant"
+	Text            string  `json:"text"`
+	Thinking        string  `json:"thinking"`
+	ToolsJSON       string  `json:"toolsJson"`
+	PartsJSON       string  `json:"partsJson"`       // ordered text/thinking/tool timeline for assistant messages
+	AttachmentsJSON string  `json:"attachmentsJson"` // JSON array of ChatAttachment for user messages
+	ProviderID      string  `json:"providerId"`
+	ModelName       string  `json:"modelName"`
+	Effort          string  `json:"effort"`
+	DurationSeconds float64 `json:"durationSeconds"`
+	Error           string  `json:"error"`
+	CreatedAt       string  `json:"createdAt"`
+}
+
+// PendingApproval represents a persisted, non-blocking user permission prompt attached to a chat.
+type PendingApproval struct {
+	ID           string `json:"id"`
+	ChatID       string `json:"chatId"`
+	MessageID    string `json:"messageId"`
+	Action       string `json:"action"` // "move" | "delete"
+	TicketID     string `json:"ticketId"`
+	TicketTitle  string `json:"ticketTitle"`
+	TargetStatus string `json:"targetStatus"` // "done" | "cancelled" | ""
+	CreatedAt    string `json:"createdAt"`
+}
+
+// PendingApprovalItem enriches a persisted pending approval with its parent chat and project metadata
+// for display in the global notification center.
+type PendingApprovalItem struct {
+	ID           string `json:"id"`
+	ChatID       string `json:"chatId"`
+	ChatTitle    string `json:"chatTitle"`
+	ProjectID    string `json:"projectId"`
+	ProjectName  string `json:"projectName"`
+	MessageID    string `json:"messageId"`
+	Action       string `json:"action"` // "move" | "delete"
+	TicketID     string `json:"ticketId"`
+	TicketTitle  string `json:"ticketTitle"`
+	TargetStatus string `json:"targetStatus"` // "done" | "cancelled" | ""
+	CreatedAt    string `json:"createdAt"`
+}
+
+// QueuedMessageRecord stores a follow-up prompt queued for a chat so it survives app restarts.
+type QueuedMessageRecord struct {
+	ID          string           `json:"id"`
+	ChatID      string           `json:"chatId"`
+	Text        string           `json:"text"`
+	TicketIDs   []string         `json:"ticketIds"`
+	Attachments []ChatAttachment `json:"attachments"`
+	ProviderID  string           `json:"providerId"`
+	ModelID     string           `json:"modelId"`
+	ModelName   string           `json:"modelName"`
+	Effort      string           `json:"effort"`
+	CreatedAt   string           `json:"createdAt"`
+}
+
+// ChatDetail holds a chat session header, ordered messages, unanswered permission prompts, referenced tickets, and queued prompts.
+type ChatDetail struct {
+	Chat              ChatSummary           `json:"chat"`
+	Messages          []ChatMessageRecord   `json:"messages"`
+	PendingApprovals  []PendingApproval     `json:"pendingApprovals"`
+	ReferencedTickets []Ticket              `json:"referencedTickets"`
+	QueuedMessages    []QueuedMessageRecord `json:"queuedMessages"`
+}
+
+// ChatProviderSession tracks a single provider's native CLI conversation ID and last-seen message within a chat.
+type ChatProviderSession struct {
+	ChatID         string `json:"chatId"`
+	ProviderID     string `json:"providerId"`
+	ConversationID string `json:"conversationId"`
+	LastMessageID  string `json:"lastMessageId"`
+	UpdatedAt      string `json:"updatedAt"`
+}
+
+// ProjectChatGroup groups the most recent chats under a project ordered by recent activity.
+type ProjectChatGroup struct {
+	ProjectID     string        `json:"projectId"`
+	ProjectName   string        `json:"projectName"`
+	Chats         []ChatSummary `json:"chats"`
+	TotalChats    int           `json:"totalChats"`
+	UnpinnedCount int           `json:"unpinnedCount"`
+}
+
+// ModelConfig stores the overall default provider/model/effort and per-provider default models/efforts.
+type ModelConfig struct {
+	DefaultProviderID string            `json:"defaultProviderId"`
+	DefaultModelID    string            `json:"defaultModelId"`
+	DefaultEffort     string            `json:"defaultEffort"`
+	ProviderDefaults  map[string]string `json:"providerDefaults"`
+	ProviderEfforts   map[string]string `json:"providerEfforts"`
+}

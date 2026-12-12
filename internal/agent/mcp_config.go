@@ -1,0 +1,649 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const agyCardivoreHookName = "cardivore-lock"
+
+var (
+	agyMCPMu        sync.Mutex
+	agyActiveRuns   = map[string]struct{}{}
+	agyConfigPathFn = defaultAgyMCPConfigPath
+	agyHooksPathFn  = defaultAgyHooksConfigPath
+)
+
+func defaultAgyMCPConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".gemini", "config", "mcp_config.json"), nil
+}
+
+func defaultAgyHooksConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".gemini", "hooks.json"), nil
+}
+
+func buildMCPEndpointURL(bridgeURL, projectID, runID, chatID string) string {
+	base := strings.TrimRight(strings.TrimSpace(bridgeURL), "/") + "/mcp"
+	q := url.Values{}
+	if projectID != "" {
+		q.Set("projectId", projectID)
+	}
+	if runID != "" {
+		q.Set("runId", runID)
+	}
+	if chatID != "" {
+		q.Set("chatId", chatID)
+	}
+	if encoded := q.Encode(); encoded != "" {
+		return base + "?" + encoded
+	}
+	return base
+}
+
+func buildMCPHeaders(projectID, runID, chatID string) map[string]string {
+	headers := map[string]string{}
+	if projectID != "" {
+		headers["X-Cardivore-Project"] = projectID
+	}
+	if runID != "" {
+		headers["X-Cardivore-Run"] = runID
+	}
+	if chatID != "" {
+		headers["X-Cardivore-Chat"] = chatID
+	}
+	return headers
+}
+
+// cardivoreHookScriptSource is a zero-dependency Node.js CLI hook shim shared across Claude,
+// Cursor, and Gemini (agy). It forwards PreToolUse/PostToolUse events to Cardivore's loopback
+// bridge so mutating file edits and shell commands are guarded by hard cross-thread locks.
+const cardivoreHookScriptSource = `#!/usr/bin/env node
+import http from "node:http";
+import { URL } from "node:url";
+
+const phase = (process.argv[2] || "pre").toLowerCase();
+const provider = (process.argv[3] || "claude").toLowerCase();
+
+function emit(obj) {
+  process.stdout.write(JSON.stringify(obj));
+}
+
+function allowFallback() {
+  if (phase === "post" || phase === "post-failure") {
+    emit({});
+    return;
+  }
+  if (provider === "cursor") {
+    emit({ permission: "allow" });
+    return;
+  }
+  if (provider === "gemini") {
+    emit({ decision: "allow" });
+    return;
+  }
+  emit({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+    },
+  });
+}
+
+function readStdin() {
+  return new Promise((resolve) => {
+    const chunks = [];
+    process.stdin.on("data", (c) => chunks.push(c));
+    process.stdin.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    process.stdin.on("error", () => resolve(""));
+  });
+}
+
+function parseToolPayload(raw) {
+  let obj = {};
+  try {
+    obj = raw && raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    obj = {};
+  }
+  // Agy / Gemini uses camelCase toolCall: { id, name, args }.
+  if (obj.toolCall && typeof obj.toolCall === "object") {
+    return {
+      toolName: String(obj.toolCall.name || ""),
+      toolCallId: String(obj.toolCall.id || ""),
+      toolInput: obj.toolCall.args && typeof obj.toolCall.args === "object" ? obj.toolCall.args : {},
+    };
+  }
+  // Claude & Cursor use tool_name / tool_use_id / tool_input (with occasional camelCase fallbacks).
+  const toolName = String(obj.tool_name || obj.toolName || "");
+  const toolCallId = String(obj.tool_use_id || obj.call_id || obj.toolCallId || "");
+  let toolInput = obj.tool_input || obj.toolInput || {};
+  if (typeof toolInput === "string") {
+    try {
+      toolInput = JSON.parse(toolInput);
+    } catch {
+      toolInput = {};
+    }
+  }
+  if (!toolInput || typeof toolInput !== "object") {
+    toolInput = {};
+  }
+  // Cursor beforeShellExecution/file hooks may place command or file_path at top level.
+  if (Object.keys(toolInput).length === 0) {
+    for (const k of ["file_path", "path", "command", "CommandLine", "TargetFile"]) {
+      if (typeof obj[k] === "string") {
+        toolInput[k] = obj[k];
+      }
+    }
+  }
+  return { toolName, toolCallId, toolInput };
+}
+
+function postJSON(endpoint, headers, bodyObj, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(endpoint);
+    const data = Buffer.from(JSON.stringify(bodyObj), "utf8");
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + u.search,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(data.length),
+          ...headers,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", reject);
+    req.write(data);
+    req.end();
+  });
+}
+
+function formatProviderOutput(res) {
+  const denied = res && res.decision === "deny";
+  const reason = res && typeof res.reason === "string" ? res.reason : "";
+  const extra = res && typeof res.additionalContext === "string" ? res.additionalContext : "";
+
+  if (phase === "post" || phase === "post-failure") {
+    if (provider === "cursor") {
+      emit(extra ? { additional_context: extra } : {});
+      return;
+    }
+    if (provider === "claude" && extra && phase === "post") {
+      emit({
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          additionalContext: extra,
+        },
+      });
+      return;
+    }
+    emit({});
+    return;
+  }
+
+  if (provider === "cursor") {
+    const out = { permission: denied ? "deny" : "allow" };
+    if (denied && reason) {
+      out.user_message = reason;
+      out.agent_message = reason;
+    } else if (extra) {
+      out.agent_message = extra;
+    }
+    emit(out);
+    return;
+  }
+
+  if (provider === "gemini") {
+    const out = { decision: denied ? "deny" : "allow" };
+    if (denied && reason) {
+      out.reason = reason;
+    }
+    emit(out);
+    return;
+  }
+
+  const hookSpecificOutput = {
+    hookEventName: "PreToolUse",
+    permissionDecision: denied ? "deny" : "allow",
+  };
+  if (denied && reason) {
+    hookSpecificOutput.permissionDecisionReason = reason;
+  }
+  if (extra) {
+    hookSpecificOutput.additionalContext = extra;
+  }
+  emit({ hookSpecificOutput });
+}
+
+async function main() {
+  const apiUrl = (process.env.CARDIVORE_API_URL || "").trim().replace(/\/+$/, "");
+  if (!apiUrl) {
+    allowFallback();
+    return;
+  }
+  const raw = await readStdin();
+  const { toolName, toolCallId, toolInput } = parseToolPayload(raw);
+  if (!toolName) {
+    allowFallback();
+    return;
+  }
+  const isPost = phase === "post" || phase === "post-failure";
+  const endpoint = apiUrl + (isPost ? "/hook/post-tool" : "/hook/pre-tool");
+  const payload = {
+    provider,
+    event: isPost ? "post" : "pre",
+    failed: phase === "post-failure",
+    runId: (process.env.CARDIVORE_RUN_ID || "").trim(),
+    chatId: (process.env.CARDIVORE_CHAT_ID || "").trim(),
+    projectId: (process.env.CARDIVORE_PROJECT_ID || "").trim(),
+    toolName,
+    toolCallId,
+    toolInput,
+  };
+  const headers = {};
+  if (payload.projectId) headers["X-Cardivore-Project"] = payload.projectId;
+  if (payload.runId) headers["X-Cardivore-Run"] = payload.runId;
+  if (payload.chatId) headers["X-Cardivore-Chat"] = payload.chatId;
+
+  try {
+    const res = await postJSON(endpoint, headers, payload, isPost ? 10000 : 60000);
+    formatProviderOutput(res);
+  } catch {
+    allowFallback();
+  }
+}
+
+main().catch(() => allowFallback());
+`
+
+func ensureHookScript(mcpDir string) (string, error) {
+	if err := os.MkdirAll(mcpDir, 0o755); err != nil {
+		return "", fmt.Errorf("create mcp dir: %w", err)
+	}
+	scriptPath := filepath.Join(mcpDir, "cardivore-hook.mjs")
+	if existing, err := os.ReadFile(scriptPath); err == nil && string(existing) == cardivoreHookScriptSource {
+		return scriptPath, nil
+	}
+	tmp := scriptPath + "." + newRunID() + ".tmp"
+	if err := os.WriteFile(tmp, []byte(cardivoreHookScriptSource), 0o755); err != nil {
+		return "", fmt.Errorf("write hook script: %w", err)
+	}
+	if err := os.Rename(tmp, scriptPath); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("install hook script: %w", err)
+	}
+	return scriptPath, nil
+}
+
+func hookCommand(scriptPath, phase, provider string) string {
+	return fmt.Sprintf(`node "%s" %s %s`, filepath.ToSlash(scriptPath), phase, provider)
+}
+
+// prepareProviderMCP configures the native Cardivore MCP server and hard pre/post tool lock hooks
+// for a single provider CLI run. It returns extra CLI flags and a cleanup callback.
+func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID string) ([]string, func(), error) {
+	if strings.TrimSpace(bridgeURL) == "" {
+		return nil, func() {}, nil
+	}
+	mcpURL := buildMCPEndpointURL(bridgeURL, projectID, runID, chatID)
+	headers := buildMCPHeaders(projectID, runID, chatID)
+
+	baseDir := strings.TrimSpace(dataDir)
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	mcpDir := filepath.Join(baseDir, "mcp")
+	hookScriptPath, _ := ensureHookScript(mcpDir)
+
+	switch providerID {
+	case "claude":
+		if err := os.MkdirAll(mcpDir, 0o755); err != nil {
+			return nil, func() {}, fmt.Errorf("create mcp dir: %w", err)
+		}
+		cfgPath := filepath.Join(mcpDir, fmt.Sprintf("claude-%s.json", runID))
+		payload := map[string]any{
+			"mcpServers": map[string]any{
+				mcpServerName: map[string]any{
+					"type":    "http",
+					"url":     mcpURL,
+					"headers": headers,
+				},
+			},
+		}
+		if err := writeJSONFileAtomic(cfgPath, payload); err != nil {
+			return nil, func() {}, err
+		}
+
+		extraArgs := []string{"--mcp-config", cfgPath}
+		settingsPath := ""
+		if hookScriptPath != "" {
+			settingsPath = filepath.Join(mcpDir, fmt.Sprintf("claude-settings-%s.json", runID))
+			settingsPayload := map[string]any{
+				"hooks": map[string]any{
+					"PreToolUse": []map[string]any{
+						{
+							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+							"hooks": []map[string]any{
+								{
+									"type":    "command",
+									"command": hookCommand(hookScriptPath, "pre", "claude"),
+									"timeout": 70,
+								},
+							},
+						},
+					},
+					"PostToolUse": []map[string]any{
+						{
+							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+							"hooks": []map[string]any{
+								{
+									"type":    "command",
+									"command": hookCommand(hookScriptPath, "post", "claude"),
+									"timeout": 15,
+								},
+							},
+						},
+					},
+					"PostToolUseFailure": []map[string]any{
+						{
+							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+							"hooks": []map[string]any{
+								{
+									"type":    "command",
+									"command": hookCommand(hookScriptPath, "post-failure", "claude"),
+									"timeout": 15,
+								},
+							},
+						},
+					},
+				},
+			}
+			if err := writeJSONFileAtomic(settingsPath, settingsPayload); err == nil {
+				extraArgs = append(extraArgs, "--settings", settingsPath)
+			} else {
+				settingsPath = ""
+			}
+		}
+
+		return extraArgs, func() {
+			_ = os.Remove(cfgPath)
+			if settingsPath != "" {
+				_ = os.Remove(settingsPath)
+			}
+		}, nil
+
+	case "cursor":
+		// Nest the plugin inside a per-run parent directory so its basename is always "cardivore"
+		// (Cursor derives its MCP namespace from the plugin directory basename: "plugin-<basename>-<server>").
+		runRoot := filepath.Join(mcpDir, fmt.Sprintf("cursor-%s", runID))
+		pluginDir := filepath.Join(runRoot, mcpServerName)
+		metaDir := filepath.Join(pluginDir, ".cursor-plugin")
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			return nil, func() {}, fmt.Errorf("create cursor plugin dir: %w", err)
+		}
+		manifest := map[string]any{
+			"name":        mcpServerName,
+			"description": "Cardivore projects, tasks, and multi-thread coordination MCP server",
+			"version":     mcpServerVersion,
+			"mcpServers":  ".mcp.json",
+		}
+		if hookScriptPath != "" {
+			hooksDir := filepath.Join(pluginDir, "hooks")
+			if err := os.MkdirAll(hooksDir, 0o755); err == nil {
+				hooksCfg := map[string]any{
+					"version": 1,
+					"hooks": map[string]any{
+						"preToolUse": []map[string]any{
+							{
+								"command": hookCommand(hookScriptPath, "pre", "cursor"),
+								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"timeout": 70,
+							},
+						},
+						"postToolUse": []map[string]any{
+							{
+								"command": hookCommand(hookScriptPath, "post", "cursor"),
+								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"timeout": 15,
+							},
+						},
+						"postToolUseFailure": []map[string]any{
+							{
+								"command": hookCommand(hookScriptPath, "post-failure", "cursor"),
+								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"timeout": 15,
+							},
+						},
+					},
+				}
+				if err := writeJSONFileAtomic(filepath.Join(hooksDir, "hooks.json"), hooksCfg); err == nil {
+					manifest["hooks"] = "hooks/hooks.json"
+				}
+			}
+		}
+		if err := writeJSONFileAtomic(filepath.Join(metaDir, "plugin.json"), manifest); err != nil {
+			_ = os.RemoveAll(runRoot)
+			return nil, func() {}, err
+		}
+		mcpCfg := map[string]any{
+			"mcpServers": map[string]any{
+				mcpServerName: map[string]any{
+					"url":     mcpURL,
+					"headers": headers,
+				},
+			},
+		}
+		if err := writeJSONFileAtomic(filepath.Join(pluginDir, ".mcp.json"), mcpCfg); err != nil {
+			_ = os.RemoveAll(runRoot)
+			return nil, func() {}, err
+		}
+		return []string{"--plugin-dir", pluginDir, "--approve-mcps"}, func() {
+			_ = os.RemoveAll(runRoot)
+		}, nil
+
+	default:
+		// Gemini / agy discovers HTTP MCP servers from ~/.gemini/config/mcp_config.json
+		// and lifecycle hooks from ~/.gemini/hooks.json.
+		if err := registerAgyMCPServer(runID, mcpURL, headers, hookScriptPath); err != nil {
+			return nil, func() {}, err
+		}
+		return nil, func() {
+			unregisterAgyMCPServer(runID)
+		}, nil
+	}
+}
+
+func registerAgyMCPServer(runID, mcpURL string, headers map[string]string, hookScriptPath string) error {
+	agyMCPMu.Lock()
+	defer agyMCPMu.Unlock()
+
+	cfgPath, err := agyConfigPathFn()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		return err
+	}
+
+	root := readJSONObject(cfgPath)
+	servers, _ := root["mcpServers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers[mcpServerName] = map[string]any{
+		"disabled":  false,
+		"serverUrl": mcpURL,
+		"headers":   headers,
+	}
+	root["mcpServers"] = servers
+
+	if err := writeJSONFileAtomic(cfgPath, root); err != nil {
+		return err
+	}
+
+	if hookScriptPath != "" {
+		_ = registerAgyHooksLocked(hookScriptPath)
+	}
+	agyActiveRuns[runID] = struct{}{}
+	return nil
+}
+
+func registerAgyHooksLocked(hookScriptPath string) error {
+	hooksPath, err := agyHooksPathFn()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+		return err
+	}
+	root := readJSONObject(hooksPath)
+	root[agyCardivoreHookName] = map[string]any{
+		"PreToolUse": []map[string]any{
+			{
+				"matcher": "write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
+				"hooks": []map[string]any{
+					{
+						"type":    "command",
+						"command": hookCommand(hookScriptPath, "pre", "gemini"),
+						"timeout": 70,
+					},
+				},
+			},
+		},
+		"PostToolUse": []map[string]any{
+			{
+				"matcher": "write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
+				"hooks": []map[string]any{
+					{
+						"type":    "command",
+						"command": hookCommand(hookScriptPath, "post", "gemini"),
+						"timeout": 15,
+					},
+				},
+			},
+		},
+	}
+	return writeJSONFileAtomic(hooksPath, root)
+}
+
+func unregisterAgyMCPServer(runID string) {
+	agyMCPMu.Lock()
+	defer agyMCPMu.Unlock()
+
+	delete(agyActiveRuns, runID)
+	if len(agyActiveRuns) > 0 {
+		return
+	}
+	removeAgyMCPServerLocked()
+	removeAgyHooksLocked()
+}
+
+func cleanupAllAgyMCPServers() {
+	agyMCPMu.Lock()
+	defer agyMCPMu.Unlock()
+
+	clear(agyActiveRuns)
+	removeAgyMCPServerLocked()
+	removeAgyHooksLocked()
+}
+
+func removeAgyMCPServerLocked() {
+	cfgPath, err := agyConfigPathFn()
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(cfgPath); err != nil {
+		return
+	}
+	root := readJSONObject(cfgPath)
+	servers, ok := root["mcpServers"].(map[string]any)
+	if !ok {
+		return
+	}
+	if _, exists := servers[mcpServerName]; !exists {
+		return
+	}
+	delete(servers, mcpServerName)
+	root["mcpServers"] = servers
+	_ = writeJSONFileAtomic(cfgPath, root)
+}
+
+func removeAgyHooksLocked() {
+	hooksPath, err := agyHooksPathFn()
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(hooksPath); err != nil {
+		return
+	}
+	root := readJSONObject(hooksPath)
+	if _, exists := root[agyCardivoreHookName]; !exists {
+		return
+	}
+	delete(root, agyCardivoreHookName)
+	if len(root) == 0 {
+		_ = os.Remove(hooksPath)
+		return
+	}
+	_ = writeJSONFileAtomic(hooksPath, root)
+}
+
+func readJSONObject(path string) map[string]any {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]any{}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return map[string]any{}
+	}
+	return obj
+}
+
+func writeJSONFileAtomic(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}

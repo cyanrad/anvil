@@ -1,0 +1,75 @@
+# Wails & Task caches / generated outputs
+.task/
+.wails/
+*.syso
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+build/bin/
+build/release/
+build/windows/icon.ico
+
+# Frontend dependencies & generated files
+frontend/node_modules/
+frontend/dist/
+frontend/bindings/
+frontend/.bindings-tmp-*
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Secrets, keys, certificates & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+*.secret
+*.secrets
+*.token
+secrets/
+credentials.json
+.credentials.json
+.npmrc
+.netrc
+
+# Local databases & runtime data
+.cardivore/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local AI / agent / editor configs & scratch files
+.claude/
+.cursor/
+.gemini/
+.codex/
+.mcp.json
+mcp.json
+CLAUDE.local.md
+*.local.json
+*.local.yaml
+*.local.yml
+
+# Logs, OS & editors
+*.log
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

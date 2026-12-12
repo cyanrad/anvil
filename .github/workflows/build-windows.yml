@@ -1,0 +1,122 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows (amd64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI
+        run: |
+          $wailsVersion = (Select-String -Path go.mod -Pattern 'github\.com/wailsapp/wails/v3\s+(v\S+)').Matches[0].Groups[1].Value
+          Write-Host "Installing wails3@$wailsVersion"
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@$wailsVersion"
+          $goBin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+          $env:PATH = "$goBin;$env:PATH"
+          wails3 version
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build production Windows executable
+        run: |
+          New-Item -ItemType Directory -Force -Path build/release | Out-Null
+          wails3 build
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Run frontend typecheck & tests
+        working-directory: frontend
+        run: |
+          npm run check
+          npm test
+
+      - name: Generate SHA-256 checksum
+        run: |
+          $exe = "build/release/cardivore.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected build output not found at $exe"
+          }
+          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  cardivore.exe" | Out-File -FilePath build/release/SHA256SUMS.txt -Encoding ascii
+          Get-Content build/release/SHA256SUMS.txt
+
+      - name: Upload Windows executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cardivore-windows-amd64
+          path: |
+            build/release/cardivore.exe
+            build/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cardivore-windows-amd64
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/cardivore.exe dist/SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+          } else {
+            gh release create $tag dist/cardivore.exe dist/SHA256SUMS.txt `
+              --repo "${{ github.repository }}" `
+              --title "$tag" `
+              --generate-notes
+          }
