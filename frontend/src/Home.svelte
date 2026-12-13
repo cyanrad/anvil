@@ -1072,6 +1072,7 @@
 
 <main class="home" class:chat-mode={chatActive} class:instant-chat={instantChatSwitch}>
   {#if loaded && projects.length === 0}
+    <div class="spacer top-spacer" aria-hidden="true"></div>
     <Title active={pickHovered} />
     <div class="empty-action">
       <button
@@ -1094,6 +1095,7 @@
       </button>
       <span class="pick-label" aria-hidden="true">select a project dir</span>
     </div>
+    <div class="spacer bottom-spacer" aria-hidden="true"></div>
   {:else if loaded}
     <div class="spacer top-spacer" aria-hidden="true"></div>
 
@@ -1682,7 +1684,6 @@
     flex-direction: column;
     align-items: center;
     gap: 14px;
-    margin: auto 0;
   }
 
   /* Carved circular pocket matching .etched-well, with LED-strip plus icon on hover. */
