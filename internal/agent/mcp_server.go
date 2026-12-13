@@ -593,6 +593,43 @@ func steelMCPTools() []mcpToolDef {
 				},
 			},
 		},
+		{
+			Name:        "update_checklist",
+			Description: "Create or update the live 'WORKING ON' progress checklist card in the Steel chat UI. Use for multi-step or non-trivial tasks when a native checklist tool is not used; skip for quick questions or simple 1-2 step tasks.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"items"},
+				"properties": map[string]any{
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional short heading for the checklist card (defaults to 'WORKING ON').",
+					},
+					"merge": map[string]any{
+						"type":        "boolean",
+						"description": "If true, merge items by id/text into the existing checklist instead of replacing the entire list.",
+					},
+					"items": map[string]any{
+						"type":        "array",
+						"minItems":    1,
+						"description": "Ordered checklist steps to show in the WORKING ON card.",
+						"items": map[string]any{
+							"type":     "object",
+							"required": []string{"text", "status"},
+							"properties": map[string]any{
+								"id":          map[string]any{"type": "string", "description": "Optional stable step ID for merge updates."},
+								"text":        map[string]any{"type": "string", "description": "Short imperative step description (e.g. 'Verify tests and typechecks pass')."},
+								"active_form": map[string]any{"type": "string", "description": "Optional present-continuous label shown while in_progress."},
+								"status": map[string]any{
+									"type":        "string",
+									"enum":        []string{"pending", "in_progress", "completed", "cancelled"},
+									"description": "Current status of the step.",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -633,6 +670,38 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 			"status":     resolved.Status,
 			"answers":    resolved.Answers,
 			"customText": resolved.CustomText,
+		})
+	}
+
+	if name == "update_checklist" {
+		var rawMap map[string]any
+		if err := json.Unmarshal(rawArgs, &rawMap); err != nil {
+			return mcpErrorResult("invalid arguments: " + err.Error())
+		}
+		block, ok := extractChecklistFromParams("update_checklist", rawMap, nil)
+		if !ok || len(block.Items) == 0 {
+			return mcpErrorResult("update_checklist requires a non-empty items array")
+		}
+		merged := r.updateRunChecklist(callCtx, block)
+		done := 0
+		active := 0
+		for _, item := range merged.Items {
+			if item.Status == "cancelled" {
+				continue
+			}
+			active++
+			if item.Status == "completed" {
+				done++
+			}
+		}
+		if active == 0 {
+			active = len(merged.Items)
+		}
+		return mcpJSONResult(map[string]any{
+			"title": merged.Title,
+			"items": merged.Items,
+			"done":  done,
+			"total": active,
 		})
 	}
 

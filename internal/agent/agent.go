@@ -1199,7 +1199,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 					ev.ToolName = fn.Name
 					var args map[string]any
 					_ = json.Unmarshal([]byte(fn.Arguments), &args)
-					if isSteelAskUserToolName(fn.Name) {
+					if isSteelAskUserToolName(fn.Name) || isSteelChecklistToolName(fn.Name) {
 						return StreamEvent{}, false, true
 					}
 					if isChecklistToolName(fn.Name) {
@@ -1251,7 +1251,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 				default:
 					ev.ToolName = "mcp"
 				}
-				if isSteelAskUserToolName(ev.ToolName) {
+				if isSteelAskUserToolName(ev.ToolName) || isSteelChecklistToolName(ev.ToolName) {
 					return StreamEvent{}, false, true
 				}
 				if nestedArgs, ok := payload.Args["args"].(map[string]any); ok {
@@ -1263,7 +1263,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 				break
 			}
 			toolName := cursorToolName(key)
-			if isSteelAskUserToolName(toolName) {
+			if isSteelAskUserToolName(toolName) || isSteelChecklistToolName(toolName) {
 				return StreamEvent{}, false, true
 			}
 			if isChecklistToolName(key) || isChecklistToolName(toolName) {
@@ -1437,7 +1437,7 @@ func parseClaudeStreamLinesWithStatus(runID, line string) ([]StreamEvent, bool) 
 		var out []StreamEvent
 		for _, block := range env.Message.Content {
 			if block.Type == "tool_use" {
-				if isSteelAskUserToolName(block.Name) {
+				if isSteelAskUserToolName(block.Name) || isSteelChecklistToolName(block.Name) {
 					continue
 				}
 				if isChecklistToolName(block.Name) {
@@ -1604,7 +1604,7 @@ func parseStreamLineWithStatus(runID, line string) (StreamEvent, bool, bool) {
 				summary = summarizeToolParams(params)
 				output = strings.TrimSpace(su.ToolInfo.Output)
 			}
-			if isSteelAskUserToolName(name) {
+			if isSteelRichMCPCall(name, params) {
 				return StreamEvent{}, false, true
 			}
 			if isChecklistToolName(name) {

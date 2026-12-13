@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -300,6 +301,21 @@ func mergeChecklistBlocks(existing, incoming ChecklistBlock) ChecklistBlock {
 				}
 				matched = true
 				break
+			}
+		}
+		if !matched && item.ID != "" {
+			if idx, err := strconv.Atoi(item.ID); err == nil && idx >= 1 && idx <= len(items) && items[idx-1].ID == "" {
+				items[idx-1].ID = item.ID
+				if item.Text != "" {
+					items[idx-1].Text = item.Text
+				}
+				if item.ActiveForm != "" {
+					items[idx-1].ActiveForm = item.ActiveForm
+				}
+				if item.Status != "" {
+					items[idx-1].Status = item.Status
+				}
+				matched = true
 			}
 		}
 		if !matched && strings.TrimSpace(item.Text) != "" {

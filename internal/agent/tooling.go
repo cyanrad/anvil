@@ -172,6 +172,35 @@ func (r *Runner) recordQuestionOnRun(runID string, block QuestionBlock) {
 	}
 }
 
+// updateRunChecklist upserts the live WORKING ON checklist on the active run's timeline,
+// checkpoints it to SQLite, and emits a checklist StreamEvent to the Steel chat UI.
+func (r *Runner) updateRunChecklist(callCtx mcpCallContext, block ChecklistBlock) ChecklistBlock {
+	merged := cloneChecklistBlock(block)
+	merged.Merge = false
+
+	if callCtx.runID != "" {
+		r.mu.Lock()
+		run, ok := r.active[callCtx.runID]
+		r.mu.Unlock()
+		if ok && run.tl != nil {
+			merged = run.tl.upsertChecklist(block)
+			if run.checkpoint != nil {
+				run.checkpoint(true)
+			}
+		}
+	}
+
+	evBlock := cloneChecklistBlock(merged)
+	r.send(StreamEvent{
+		RunID:     callCtx.runID,
+		ChatID:    callCtx.chatID,
+		Kind:      "checklist",
+		PartID:    "checklist",
+		Checklist: &evBlock,
+	})
+	return merged
+}
+
 // --- Provider Stream Tooling Parsers (Checklists & Native Questions) ---
 
 func normalizeChecklistStatus(raw string) string {
@@ -182,7 +211,7 @@ func normalizeChecklistStatus(raw string) string {
 		return "completed"
 	case "in_progress", "in-progress", "inprogress", "active", "running", "working":
 		return "in_progress"
-	case "cancelled", "canceled", "skipped", "failed", "aborted":
+	case "cancelled", "canceled", "skipped", "failed", "aborted", "deleted":
 		return "cancelled"
 	default:
 		return "pending"
@@ -192,7 +221,7 @@ func normalizeChecklistStatus(raw string) string {
 func isChecklistToolName(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	switch low {
-	case "update_steps", "todowrite", "todo_write", "updatetodos", "updatetodostoolcall", "taskcreate", "taskupdate", "manage_task":
+	case "update_steps", "todowrite", "todo_write", "write_todos", "updatetodos", "updatetodostoolcall", "update_plan", "taskcreate", "taskupdate", "manage_task":
 		return true
 	}
 	return false
@@ -212,6 +241,31 @@ func isSteelAskUserToolName(name string) bool {
 	return low == "ask_user" ||
 		strings.HasSuffix(low, ":ask_user") ||
 		strings.HasSuffix(low, "__ask_user")
+}
+
+func isSteelChecklistToolName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "update_checklist" ||
+		strings.HasSuffix(low, ":update_checklist") ||
+		strings.HasSuffix(low, "__update_checklist")
+}
+
+// isSteelRichMCPCall reports whether a streamed tool call invokes a Steel MCP tool that already
+// emits its own dedicated rich UI card (ask_user or update_checklist), including Gemini's lazy
+// call_mcp_tool wrapper.
+func isSteelRichMCPCall(toolName string, params map[string]any) bool {
+	if isSteelAskUserToolName(toolName) || isSteelChecklistToolName(toolName) {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(toolName), "call_mcp_tool") || params == nil {
+		return false
+	}
+	server := firstNonEmptyString(params, "ServerName", "serverName", "server_name", "server")
+	target := firstNonEmptyString(params, "ToolName", "toolName", "tool_name", "tool")
+	if !strings.EqualFold(server, mcpServerName) {
+		return false
+	}
+	return isSteelAskUserToolName(target) || isSteelChecklistToolName(target)
 }
 
 // extractChecklistFromParams converts Gemini update_steps, Cursor updateTodos, or Claude TodoWrite/TaskCreate/TaskUpdate params into a ChecklistBlock.

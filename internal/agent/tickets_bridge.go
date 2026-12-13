@@ -311,9 +311,6 @@ func (r *Runner) ensureBridge() string {
 }
 
 func buildTicketPromptPrefix(st *store.Store, projectID string, ticketIDs []string, bridgeURL, runID string, siblings ...ActiveThreadSnapshot) string {
-	if bridgeURL == "" && len(ticketIDs) == 0 && len(siblings) == 0 {
-		return ""
-	}
 	var b strings.Builder
 	b.WriteString("[Steel Harness Context]\n")
 	if strings.TrimSpace(projectID) != "" {
@@ -371,11 +368,13 @@ func buildTicketPromptPrefix(st *store.Store, projectID string, ticketIDs []stri
 		b.WriteString("- Knowledge Base Pages: list_project_pages, get_project_page, upsert_project_page, append_project_page, search_project_pages, delete_project_page\n")
 		b.WriteString("- Tickets: list_tickets, get_ticket, create_ticket, update_ticket, delete_ticket\n")
 		b.WriteString("- Multi-Thread & File Context: list_active_threads, get_thread_context, get_file_context, write_file_context, release_file_lock\n")
+		b.WriteString("- Working Checklist: update_checklist — create or update the live \"WORKING ON\" progress checklist card in the Steel chat UI (use your native checklist tool such as update_steps / TodoWrite / updateTodos when available, or call update_checklist).\n")
 		b.WriteString("- Interactive Questions: ask_user — whenever you need structured answers, clarifications, or multiple-choice decisions from the user, call ask_user (this renders an interactive question card in the Steel chat UI and waits for the user's response; prefer ask_user over CLI-native question tools).\n")
 		b.WriteString("- File Context & Multi-Thread Rule: File writes and mutating shell commands are enforced by hard per-file write locks across concurrent threads. ALWAYS use native file edit tools (Edit/Write/StrReplace) to modify repository files — NEVER use shell commands like sed -i, perl -i, python, or redirection to edit repo files, as that bypasses per-file write locks. Before modifying a shared or unfamiliar file, call get_file_context (returns the last 5 one-line decisions; pass offset/limit only if you need older history). After making a meaningful decision or behavioral change in a file (NOT every tiny edit), record one concise 1-line decision via write_file_context. Use list_active_threads / get_thread_context to inspect sibling threads and release_file_lock if you finish with a shared file early.\n")
 		b.WriteString("- Ticket Rules: When you start working on a ticket (if it is not already 'in_progress'), immediately move it to 'in_progress' by calling update_ticket with {\"ticket_id\":\"<id>\",\"status\":\"in_progress\"} (no approval required). Only move a ticket to 'done' when 100% sure the task is complete. Only move to 'cancelled' or call delete_ticket when the user directly asks. Moving to 'done', 'cancelled', or calling delete_ticket queues a non-blocking approval prompt for the user in chat.\n")
 		b.WriteString("- Knowledge Base Rule: The project's main page acts as CONTEXT.md and is provided below on every thread; follow relevant [[Page Title]] links with get_project_page or search_project_pages when needed. Whenever you discover or learn something new and durable about the project (architecture, conventions, pitfalls, key workflows, decisions, or setup details), you MUST create or update the relevant project knowledge page using upsert_project_page or append_project_page, linking related pages from the main page with Obsidian [[Page Title]] syntax.\n")
 	}
+	b.WriteString("- Working Checklist Rule: For multi-step or non-trivial tasks (implementation work, refactors, debugging, investigations, or any task with 3+ concrete steps), create and maintain a live \"WORKING ON\" checklist card using your native checklist tool (update_steps, TodoWrite, TaskCreate/TaskUpdate, or updateTodos) or Steel's update_checklist MCP tool. Start with the current step marked in_progress and remaining steps pending, update as each step finishes, and mark all steps completed (or cancelled if dropped) before your final response. Skip the checklist for quick questions, brief explanations, or very simple straightforward 1–2 step tasks.\n")
 	b.WriteString("[/Steel Harness Context]\n\n")
 	return b.String()
 }

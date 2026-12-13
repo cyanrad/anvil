@@ -140,6 +140,25 @@ func TestBuildTicketPromptPrefixIncludesInProgressRule(t *testing.T) {
 	if strings.Contains(prefix, "Invoke-RestMethod") || strings.Contains(prefix, "PATCH /tickets") {
 		t.Fatalf("expected harness prompt prefix to replace REST API instructions with MCP tools, got:\n%s", prefix)
 	}
+	for _, want := range []string{
+		"Working Checklist Rule:",
+		"WORKING ON",
+		"Skip the checklist for quick questions",
+		"update_checklist",
+		"update_steps",
+		"TodoWrite",
+		"updateTodos",
+	} {
+		if !strings.Contains(prefix, want) {
+			t.Fatalf("expected harness prompt prefix to contain %q, got:\n%s", want, prefix)
+		}
+	}
+
+	// Even without bridgeURL, tickets, or siblings, the built-in checklist rule is always injected.
+	minimal := buildTicketPromptPrefix(nil, "", nil, "", "")
+	if !strings.Contains(minimal, "Working Checklist Rule:") {
+		t.Fatalf("expected minimal harness prefix to include working checklist guidance, got:\n%s", minimal)
+	}
 }
 
 func TestRunnerCancelAllStopsAllActiveRuns(t *testing.T) {

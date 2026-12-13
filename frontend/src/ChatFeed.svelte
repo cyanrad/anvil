@@ -2157,58 +2157,81 @@
   .stream-dots {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 6px 2px 2px;
+    gap: 6px;
+    padding: 8px 4px 4px;
     user-select: none;
   }
 
   .stream-dots span {
-    width: 4.5px;
-    height: 4.5px;
+    position: relative;
+    flex: 0 0 auto;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: #52525b;
+    background: #f4f4f5;
+    opacity: 0.24;
+    animation: dot-bounce 1.35s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+    animation-delay: var(--dot-delay, 0s);
+  }
+
+  .stream-dots span::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
     box-shadow:
-      inset 0 1px 1px rgba(0, 0, 0, 0.85),
-      0 0.75px 0 rgba(255, 255, 255, 0.12);
-    animation: dot-bounce 1.35s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+      0 0 4px rgba(244, 244, 245, 0.5),
+      0 0 8px rgba(212, 212, 216, 0.22);
+    opacity: 0;
+    pointer-events: none;
+    animation: dot-glow 1.35s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+    animation-delay: var(--dot-delay, 0s);
   }
 
   .stream-dots span:nth-child(2) {
-    animation-delay: 0.11s;
+    --dot-delay: 0.11s;
   }
 
   .stream-dots span:nth-child(3) {
-    animation-delay: 0.22s;
+    --dot-delay: 0.22s;
   }
 
   .stream-dots span:nth-child(4) {
-    animation-delay: 0.33s;
+    --dot-delay: 0.33s;
   }
 
   .stream-dots span:nth-child(5) {
-    animation-delay: 0.44s;
+    --dot-delay: 0.44s;
   }
 
   @keyframes dot-bounce {
     0%, 44%, 100% {
       transform: translateY(0);
-      background: #52525b;
-      box-shadow:
-        inset 0 1px 1px rgba(0, 0, 0, 0.85),
-        0 0.75px 0 rgba(255, 255, 255, 0.12);
+      opacity: 0.24;
     }
-    20% {
+    22% {
       transform: translateY(-5px);
-      background: #f4f4f5;
-      box-shadow:
-        0 0 4px rgba(244, 244, 245, 0.9),
-        0 0 8px rgba(212, 212, 216, 0.45);
+      opacity: 1;
+    }
+  }
+
+  @keyframes dot-glow {
+    0%, 44%, 100% {
+      opacity: 0;
+    }
+    22% {
+      opacity: 1;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .stream-dots span {
       animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    .stream-dots span::after {
+      animation: none;
+      opacity: 0.35;
     }
   }
 
