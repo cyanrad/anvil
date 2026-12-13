@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 const (
@@ -99,16 +99,16 @@ func buildProviderHandoffPrefix(
 		return ""
 	}
 
-	header := "[Cardivore Provider Handoff]\n" +
+	header := "[Steel Provider Handoff]\n" +
 		"You are continuing an existing conversation previously handled by another provider. " +
 		"Below are the prior user prompts, assistant replies, and tool/action logs. " +
 		"Use this context to continue seamlessly without asking the user to repeat themselves.\n\n"
 	if isDelta {
-		header = "[Cardivore Provider Handoff — Activity Since Your Last Turn]\n" +
+		header = "[Steel Provider Handoff — Activity Since Your Last Turn]\n" +
 			"Another provider handled the turns below since your last reply in this thread. " +
 			"Use this log to stay in sync and continue seamlessly.\n\n"
 	}
-	footer := "\n[/Cardivore Provider Handoff]\n\n"
+	footer := "\n[/Steel Provider Handoff]\n\n"
 
 	fullBody := strings.Join(entries, "\n\n")
 	if maxInlineChars <= 0 || len(fullBody) <= maxInlineChars {
@@ -303,7 +303,7 @@ const (
 	maxProjectContextChars = 6000
 )
 
-// buildGlobalAgentsPrefix loads ~/.cardivore/AGENTS.md (when present and non-default) so global
+// buildGlobalAgentsPrefix loads ~/.steel/AGENTS.md (when present and non-default) so global
 // user rules apply across all providers and projects.
 func buildGlobalAgentsPrefix(dataDir string) string {
 	dataDir = strings.TrimSpace(dataDir)
@@ -316,11 +316,11 @@ func buildGlobalAgentsPrefix(dataDir string) string {
 		return ""
 	}
 	content := strings.TrimSpace(stripHTMLComments(string(raw)))
-	if content == "" || content == "# Cardivore Global Agent Instructions" {
+	if content == "" || content == "# Steel Global Agent Instructions" {
 		return ""
 	}
 	return fmt.Sprintf(
-		"[Cardivore Global Instructions (%s)]\n%s\n[/Cardivore Global Instructions]\n\n",
+		"[Steel Global Instructions (%s)]\n%s\n[/Steel Global Instructions]\n\n",
 		path,
 		truncateMiddle(content, maxGlobalAgentsChars),
 	)

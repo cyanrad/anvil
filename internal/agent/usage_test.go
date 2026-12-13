@@ -165,8 +165,8 @@ func TestGetProviderUsageDeduplicatesConcurrentCalls(t *testing.T) {
 }
 
 func TestLiveProviderUsageOptIn(t *testing.T) {
-	if os.Getenv("CARDIVORE_LIVE_USAGE_TEST") != "1" {
-		t.Skip("set CARDIVORE_LIVE_USAGE_TEST=1 to run live usage probe")
+	if os.Getenv("STEEL_LIVE_USAGE_TEST") != "1" {
+		t.Skip("set STEEL_LIVE_USAGE_TEST=1 to run live usage probe")
 	}
 	r := NewRunner(nil)
 	for _, id := range []string{"gemini", "claude", "cursor"} {

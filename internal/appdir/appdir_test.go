@@ -9,11 +9,11 @@ import (
 
 func TestEnsureLayoutCreatesHomeAndMigratesLegacyDB(t *testing.T) {
 	tmp := t.TempDir()
-	legacyDir := filepath.Join(tmp, "legacy", "cardivore")
+	legacyDir := filepath.Join(tmp, "legacy", "steel")
 	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	legacyDB := filepath.Join(legacyDir, "cardivore.db")
+	legacyDB := filepath.Join(legacyDir, "steel.db")
 	if err := os.WriteFile(legacyDB, []byte("sqlite-db-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,20 +21,20 @@ func TestEnsureLayoutCreatesHomeAndMigratesLegacyDB(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	homeDir := filepath.Join(tmp, ".cardivore")
+	homeDir := filepath.Join(tmp, ".steel")
 	paths, err := EnsureLayout(homeDir, legacyDB)
 	if err != nil {
 		t.Fatalf("EnsureLayout: %v", err)
 	}
 
-	if paths.Root != homeDir || paths.DBPath != filepath.Join(homeDir, "cardivore.db") {
+	if paths.Root != homeDir || paths.DBPath != filepath.Join(homeDir, "steel.db") {
 		t.Fatalf("unexpected paths: %+v", paths)
 	}
 	if info, err := os.Stat(paths.HandoffsDir); err != nil || !info.IsDir() {
 		t.Fatalf("expected handoffs dir to exist, err=%v", err)
 	}
 
-	// Legacy DB + WAL migrated into ~/.cardivore without deleting legacy source.
+	// Legacy DB + WAL migrated into ~/.steel without deleting legacy source.
 	gotDB, err := os.ReadFile(paths.DBPath)
 	if err != nil || string(gotDB) != "sqlite-db-bytes" {
 		t.Fatalf("migrated DB mismatch: %q err=%v", string(gotDB), err)
@@ -49,7 +49,7 @@ func TestEnsureLayoutCreatesHomeAndMigratesLegacyDB(t *testing.T) {
 
 	// AGENTS.md seeded automatically and preserved across subsequent calls.
 	agentsData, err := os.ReadFile(paths.AgentsMD)
-	if err != nil || !strings.Contains(string(agentsData), "Cardivore Global Agent Instructions") {
+	if err != nil || !strings.Contains(string(agentsData), "Steel Global Agent Instructions") {
 		t.Fatalf("unexpected AGENTS.md: %q err=%v", string(agentsData), err)
 	}
 	customAgents := "# Custom Rules\nAlways write tests.\n"
@@ -66,8 +66,8 @@ func TestEnsureLayoutCreatesHomeAndMigratesLegacyDB(t *testing.T) {
 }
 
 func TestResolveHomeDirHonorsEnvOverride(t *testing.T) {
-	custom := filepath.Join(t.TempDir(), "custom-cardivore")
-	t.Setenv("CARDIVORE_HOME", custom)
+	custom := filepath.Join(t.TempDir(), "custom-steel")
+	t.Setenv("STEEL_HOME", custom)
 	got, err := ResolveHomeDir()
 	if err != nil {
 		t.Fatalf("ResolveHomeDir: %v", err)

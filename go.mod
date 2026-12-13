@@ -1,4 +1,4 @@
-module cardivore
+module steel
 
 go 1.26.0
 

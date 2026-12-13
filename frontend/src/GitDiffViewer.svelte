@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FileDiff } from '../bindings/cardivore/internal/git/models.js';
+  import type { FileDiff } from '../bindings/steel/internal/git/models.js';
   import { fileStatusMeta } from './gitMeta.js';
 
   let {

@@ -3,8 +3,8 @@
     DeleteProject,
     OpenProjectFolder,
     UpdateProject,
-  } from '../bindings/cardivore/internal/store/store.js';
-  import { ProjectStatus, type Project } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/store.js';
+  import { ProjectStatus, type Project } from '../bindings/steel/internal/store/models.js';
   import { PROJECT_STATUS_COLUMNS, normalizeProjectStatus } from './projectMeta.js';
   import { clearOnEscape } from './searchInput.js';
 
@@ -350,7 +350,7 @@
       </header>
       <div class="confirm-body">
         <p class="confirm-copy">
-          Remove <strong>{pendingDelete.name}</strong> from Cardivore? Its chats, tickets, and docs will be deleted. The folder on disk will not be touched.
+          Remove <strong>{pendingDelete.name}</strong> from Steel? Its chats, tickets, and docs will be deleted. The folder on disk will not be touched.
         </p>
         <p class="confirm-path" title={pendingDelete.folder}>{pendingDelete.folder}</p>
         <div class="confirm-actions">

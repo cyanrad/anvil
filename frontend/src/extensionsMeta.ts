@@ -3,7 +3,7 @@ import type {
   MCPServerInfo,
   ProviderExtensions,
   SkillInfo,
-} from '../bindings/cardivore/internal/agent/models.js';
+} from '../bindings/steel/internal/agent/models.js';
 
 export type ExtensionFilter = 'all' | 'active' | 'error';
 

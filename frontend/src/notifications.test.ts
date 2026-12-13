@@ -36,7 +36,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
         status: 'pending',
       },
     },
-    { chatTitle: 'Auth refactor', projectName: 'Cardivore' },
+    { chatTitle: 'Auth refactor', projectName: 'Steel' },
     1000,
   );
   eq(list.length, 1, 'question notification created');
@@ -54,7 +54,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
       ticketTitle: 'Build bell UI',
       targetStatus: 'done',
     },
-    { chatTitle: 'Auth refactor', projectName: 'Cardivore' },
+    { chatTitle: 'Auth refactor', projectName: 'Steel' },
     2000,
   );
   eq(list.length, 2, 'approval notification added');
@@ -73,7 +73,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   list = applyStreamEventToNotifications(
     list,
     { runId: 'r-3', chatId: 'c-2', kind: 'error', error: 'CLI exited with code 1' },
-    { chatTitle: 'Migration', projectName: 'Cardivore' },
+    { chatTitle: 'Migration', projectName: 'Steel' },
     3000,
   );
   eq(list.length, 3, 'real error added');
@@ -83,7 +83,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   list = applyStreamEventToNotifications(
     list,
     { runId: 'r-4', chatId: 'c-3', kind: 'done', durationSeconds: 12.4 },
-    { chatTitle: 'Docs update', projectName: 'Cardivore' },
+    { chatTitle: 'Docs update', projectName: 'Steel' },
     4000,
   );
   eq(list.length, 4, 'done notification added');
@@ -133,7 +133,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
       chatId: 'c-9',
       chatTitle: '',
       projectId: 'p-1',
-      projectName: 'Cardivore',
+      projectName: 'Steel',
       messageId: '',
       action: 'delete',
       ticketId: 't-9',
@@ -144,13 +144,13 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   ]);
   eq(list.length, 1, 'hydrated 1 pending approval');
 
-  list = enrichChatMetaInNotifications(list, 'c-9', 'Renamed chat', 'Cardivore');
+  list = enrichChatMetaInNotifications(list, 'c-9', 'Renamed chat', 'Steel');
   eq(list[0].chatTitle, 'Renamed chat', 'chat metadata enriched');
 
   list = applyStreamEventToNotifications(
     list,
     { runId: 'r-9', chatId: 'c-9', kind: 'done', durationSeconds: 5.1 },
-    { chatTitle: 'Renamed chat', projectName: 'Cardivore' },
+    { chatTitle: 'Renamed chat', projectName: 'Steel' },
     9000,
   );
   list = dismissNotification(list, 'd:r-9');
@@ -165,7 +165,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   const suppressed = applyStreamEventToNotifications(
     [],
     { runId: 'r-mid', chatId: 'c-1', kind: 'done', durationSeconds: 2.1 },
-    { chatTitle: 'Queued chat', projectName: 'Cardivore', hasQueuedMessages: true },
+    { chatTitle: 'Queued chat', projectName: 'Steel', hasQueuedMessages: true },
     900,
   );
   eq(suppressed.length, 0, 'done event suppressed when queued messages remain');
@@ -173,7 +173,7 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   const list = applyStreamEventToNotifications(
     suppressed,
     { runId: 'r-done', chatId: 'c-1', kind: 'done', durationSeconds: 3.2 },
-    { chatTitle: 'Quick fix', projectName: 'Cardivore', hasQueuedMessages: false },
+    { chatTitle: 'Quick fix', projectName: 'Steel', hasQueuedMessages: false },
     1000,
   );
   eq(summarizeNotificationBadge(list), { count: 1, tone: 'done' }, 'unread done notification uses done tone');

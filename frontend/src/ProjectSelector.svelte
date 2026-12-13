@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { Project } from '../bindings/cardivore/internal/store/models.js';
+  import type { Project } from '../bindings/steel/internal/store/models.js';
   import { searchProjects } from './projectSearch.js';
 
   let {

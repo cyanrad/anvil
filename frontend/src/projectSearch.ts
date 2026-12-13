@@ -1,4 +1,4 @@
-import type { Project } from '../bindings/cardivore/internal/store/models.js';
+import type { Project } from '../bindings/steel/internal/store/models.js';
 
 const MAX_RESULTS = 4;
 

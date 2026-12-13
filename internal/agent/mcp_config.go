@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const agyCardivoreHookName = "cardivore-lock"
+const agySteelHookName = "steel-lock"
 
 var (
 	agyMCPMu        sync.Mutex
@@ -56,21 +56,21 @@ func buildMCPEndpointURL(bridgeURL, projectID, runID, chatID string) string {
 func buildMCPHeaders(projectID, runID, chatID string) map[string]string {
 	headers := map[string]string{}
 	if projectID != "" {
-		headers["X-Cardivore-Project"] = projectID
+		headers["X-Steel-Project"] = projectID
 	}
 	if runID != "" {
-		headers["X-Cardivore-Run"] = runID
+		headers["X-Steel-Run"] = runID
 	}
 	if chatID != "" {
-		headers["X-Cardivore-Chat"] = chatID
+		headers["X-Steel-Chat"] = chatID
 	}
 	return headers
 }
 
-// cardivoreHookScriptSource is a zero-dependency Node.js CLI hook shim shared across Claude,
-// Cursor, and Gemini (agy). It forwards PreToolUse/PostToolUse events to Cardivore's loopback
+// steelHookScriptSource is a zero-dependency Node.js CLI hook shim shared across Claude,
+// Cursor, and Gemini (agy). It forwards PreToolUse/PostToolUse events to Steel's loopback
 // bridge so mutating file edits and shell commands are guarded by hard cross-thread locks.
-const cardivoreHookScriptSource = `#!/usr/bin/env node
+const steelHookScriptSource = `#!/usr/bin/env node
 import http from "node:http";
 import { URL } from "node:url";
 
@@ -247,7 +247,7 @@ function formatProviderOutput(res) {
 }
 
 async function main() {
-  const apiUrl = (process.env.CARDIVORE_API_URL || "").trim().replace(/\/+$/, "");
+  const apiUrl = (process.env.STEEL_API_URL || "").trim().replace(/\/+$/, "");
   if (!apiUrl) {
     allowFallback();
     return;
@@ -264,17 +264,17 @@ async function main() {
     provider,
     event: isPost ? "post" : "pre",
     failed: phase === "post-failure",
-    runId: (process.env.CARDIVORE_RUN_ID || "").trim(),
-    chatId: (process.env.CARDIVORE_CHAT_ID || "").trim(),
-    projectId: (process.env.CARDIVORE_PROJECT_ID || "").trim(),
+    runId: (process.env.STEEL_RUN_ID || "").trim(),
+    chatId: (process.env.STEEL_CHAT_ID || "").trim(),
+    projectId: (process.env.STEEL_PROJECT_ID || "").trim(),
     toolName,
     toolCallId,
     toolInput,
   };
   const headers = {};
-  if (payload.projectId) headers["X-Cardivore-Project"] = payload.projectId;
-  if (payload.runId) headers["X-Cardivore-Run"] = payload.runId;
-  if (payload.chatId) headers["X-Cardivore-Chat"] = payload.chatId;
+  if (payload.projectId) headers["X-Steel-Project"] = payload.projectId;
+  if (payload.runId) headers["X-Steel-Run"] = payload.runId;
+  if (payload.chatId) headers["X-Steel-Chat"] = payload.chatId;
 
   try {
     const res = await postJSON(endpoint, headers, payload, isPost ? 10000 : 60000);
@@ -291,12 +291,12 @@ func ensureHookScript(mcpDir string) (string, error) {
 	if err := os.MkdirAll(mcpDir, 0o755); err != nil {
 		return "", fmt.Errorf("create mcp dir: %w", err)
 	}
-	scriptPath := filepath.Join(mcpDir, "cardivore-hook.mjs")
-	if existing, err := os.ReadFile(scriptPath); err == nil && string(existing) == cardivoreHookScriptSource {
+	scriptPath := filepath.Join(mcpDir, "steel-hook.mjs")
+	if existing, err := os.ReadFile(scriptPath); err == nil && string(existing) == steelHookScriptSource {
 		return scriptPath, nil
 	}
 	tmp := scriptPath + "." + newRunID() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(cardivoreHookScriptSource), 0o755); err != nil {
+	if err := os.WriteFile(tmp, []byte(steelHookScriptSource), 0o755); err != nil {
 		return "", fmt.Errorf("write hook script: %w", err)
 	}
 	if err := os.Rename(tmp, scriptPath); err != nil {
@@ -310,7 +310,7 @@ func hookCommand(scriptPath, phase, provider string) string {
 	return fmt.Sprintf(`node "%s" %s %s`, filepath.ToSlash(scriptPath), phase, provider)
 }
 
-// prepareProviderMCP configures the native Cardivore MCP server and hard pre/post tool lock hooks
+// prepareProviderMCP configures the native Steel MCP server and hard pre/post tool lock hooks
 // for a single provider CLI run. It returns extra CLI flags and a cleanup callback.
 func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID string) ([]string, func(), error) {
 	if strings.TrimSpace(bridgeURL) == "" {
@@ -404,7 +404,7 @@ func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID
 		}, nil
 
 	case "cursor":
-		// Nest the plugin inside a per-run parent directory so its basename is always "cardivore"
+		// Nest the plugin inside a per-run parent directory so its basename is always "steel"
 		// (Cursor derives its MCP namespace from the plugin directory basename: "plugin-<basename>-<server>").
 		runRoot := filepath.Join(mcpDir, fmt.Sprintf("cursor-%s", runID))
 		pluginDir := filepath.Join(runRoot, mcpServerName)
@@ -414,7 +414,7 @@ func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID
 		}
 		manifest := map[string]any{
 			"name":        mcpServerName,
-			"description": "Cardivore projects, tasks, and multi-thread coordination MCP server",
+			"description": "Steel projects, tasks, and multi-thread coordination MCP server",
 			"version":     mcpServerVersion,
 			"mcpServers":  ".mcp.json",
 		}
@@ -528,7 +528,7 @@ func registerAgyHooksLocked(hookScriptPath string) error {
 		return err
 	}
 	root := readJSONObject(hooksPath)
-	root[agyCardivoreHookName] = map[string]any{
+	root[agySteelHookName] = map[string]any{
 		"PreToolUse": []map[string]any{
 			{
 				"matcher": "write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
@@ -608,10 +608,10 @@ func removeAgyHooksLocked() {
 		return
 	}
 	root := readJSONObject(hooksPath)
-	if _, exists := root[agyCardivoreHookName]; !exists {
+	if _, exists := root[agySteelHookName]; !exists {
 		return
 	}
-	delete(root, agyCardivoreHookName)
+	delete(root, agySteelHookName)
 	if len(root) == 0 {
 		_ = os.Remove(hooksPath)
 		return

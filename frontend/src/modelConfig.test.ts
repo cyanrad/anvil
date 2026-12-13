@@ -1,5 +1,5 @@
-import type { EffortLevel, ProviderOption } from '../bindings/cardivore/internal/agent/models.js';
-import type { ModelConfig } from '../bindings/cardivore/internal/store/models.js';
+import type { EffortLevel, ProviderOption } from '../bindings/steel/internal/agent/models.js';
+import type { ModelConfig } from '../bindings/steel/internal/store/models.js';
 import {
   resolveOverallDefault,
   resolveProviderDefault,

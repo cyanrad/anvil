@@ -16,11 +16,11 @@ func TestParseClaudeMCPList(t *testing.T) {
 		"warehouse: python C:\\tools\\warehouse\\server.py - √ Connected\n" +
 		"untrusted: node srv.js - - Not checked (folder not trusted)\n" +
 		"auth_srv: https://example.com/mcp - ! Needs authentication\n" +
-		"cardivore: http://127.0.0.1:9999/mcp - √ Connected\n"
+		"steel: http://127.0.0.1:9999/mcp - √ Connected\n"
 
 	got := parseClaudeMCPList(raw)
 	if len(got) != 5 {
-		t.Fatalf("expected 5 MCPs (cardivore skipped), got %d: %+v", len(got), got)
+		t.Fatalf("expected 5 MCPs (steel skipped), got %d: %+v", len(got), got)
 	}
 
 	byName := map[string]MCPServerInfo{}
@@ -49,7 +49,7 @@ func TestParseCursorMCPList(t *testing.T) {
 	raw := "warehouse: ready\n" +
 		"notes-vault: Error: Connection failed\n" +
 		"memory: disabled\n" +
-		"plugin-cursor-abc-cardivore: ready\n"
+		"plugin-cursor-abc-steel: ready\n"
 
 	got := parseCursorMCPList(raw)
 	if len(got) != 3 {
@@ -71,7 +71,7 @@ func TestParseAgyMCPList(t *testing.T) {
 		"local_db        stdio  disabled  C:\\python.exe C:\\server.py\n" +
 		"remote_mcp      http   enabled   https://mcp.example.com/mcp\n" +
 		"broken_srv      stdio  error     badcmd\n" +
-		"cardivore       http   enabled   http://127.0.0.1:1234/mcp\n"
+		"steel           http   enabled   http://127.0.0.1:1234/mcp\n"
 
 	got := parseAgyMCPList(raw)
 	if len(got) != 3 {

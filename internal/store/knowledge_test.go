@@ -40,7 +40,7 @@ func TestProjectKanbanStatusAndMigration(t *testing.T) {
 func TestProjectKnowledgePagesLinksBacklinksAndAssets(t *testing.T) {
 	st := openTestStore(t)
 	proj, err := st.CreateProject(CreateProjectInput{
-		Name:        "Cardivore",
+		Name:        "Steel",
 		Folder:      t.TempDir(),
 		Description: "Desktop agent harness",
 	})
@@ -50,17 +50,17 @@ func TestProjectKnowledgePagesLinksBacklinksAndAssets(t *testing.T) {
 
 	// Listing pages seeds the default index page named after the project with legacy description.
 	pages, err := st.ListProjectPages(proj.ID)
-	if err != nil || len(pages) != 1 || !pages[0].IsIndex || pages[0].Title != "Cardivore" || pages[0].Slug != "cardivore" {
+	if err != nil || len(pages) != 1 || !pages[0].IsIndex || pages[0].Title != "Steel" || pages[0].Slug != "steel" {
 		t.Fatalf("expected seeded project-named page, got err=%v pages=%+v", err, pages)
 	}
 	if !strings.Contains(pages[0].Content, "Desktop agent harness") {
 		t.Fatalf("expected seeded page to preserve description, got:\n%s", pages[0].Content)
 	}
 
-	// Create Architecture page linking to Cardivore and Database, plus Database linking back to Architecture.
+	// Create Architecture page linking to Steel and Database, plus Database linking back to Architecture.
 	arch, err := st.UpsertProjectPage(proj.ID, UpsertProjectPageInput{
 		Title:   "Architecture",
-		Content: "# Architecture\n\nSee [[Cardivore]] and [[Database Schema|DB]] for storage.",
+		Content: "# Architecture\n\nSee [[Steel]] and [[Database Schema|DB]] for storage.",
 	})
 	if err != nil || arch.Slug != "architecture" {
 		t.Fatalf("UpsertProjectPage Architecture: err=%v page=%+v", err, arch)

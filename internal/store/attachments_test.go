@@ -10,7 +10,7 @@ import (
 
 func TestChatAttachmentsStorageAndPersistence(t *testing.T) {
 	st := openTestStore(t)
-	proj, err := st.CreateProject(CreateProjectInput{Name: "Cardivore", Folder: t.TempDir()})
+	proj, err := st.CreateProject(CreateProjectInput{Name: "Steel", Folder: t.TempDir()})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}

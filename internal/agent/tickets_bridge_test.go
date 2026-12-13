@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
@@ -45,8 +45,8 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 
 	// 1) Create ticket without approval.
 	req, _ := http.NewRequest(http.MethodPost, baseURL+"/tickets", bytes.NewBufferString(`{"title":"Build API"}`))
-	req.Header.Set("X-Cardivore-Project", proj.ID)
-	req.Header.Set("X-Cardivore-Run", "run-1")
+	req.Header.Set("X-Steel-Project", proj.ID)
+	req.Header.Set("X-Steel-Run", "run-1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /tickets failed: err=%v resp=%v", err, resp)
@@ -57,7 +57,7 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 
 	// 2) Move to in_progress executes immediately without approval.
 	req, _ = http.NewRequest(http.MethodPatch, baseURL+"/tickets/"+created.ID, bytes.NewBufferString(`{"status":"in_progress"}`))
-	req.Header.Set("X-Cardivore-Run", "run-1")
+	req.Header.Set("X-Steel-Run", "run-1")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PATCH in_progress failed: err=%v resp=%v", err, resp)
@@ -66,7 +66,7 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 
 	// 3) Move to done returns 202 Accepted immediately (non-blocking) and persists the approval in SQLite.
 	req, _ = http.NewRequest(http.MethodPatch, baseURL+"/tickets/"+created.ID, bytes.NewBufferString(`{"status":"done"}`))
-	req.Header.Set("X-Cardivore-Run", "run-1")
+	req.Header.Set("X-Steel-Run", "run-1")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for non-blocking approval, got err=%v resp=%v", err, resp)
@@ -107,7 +107,7 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 
 	// 5) Denying a delete approval removes the prompt and leaves the ticket intact.
 	req, _ = http.NewRequest(http.MethodDelete, baseURL+"/tickets/"+created.ID, nil)
-	req.Header.Set("X-Cardivore-Run", "run-1")
+	req.Header.Set("X-Steel-Run", "run-1")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for delete approval, got err=%v resp=%v", err, resp)
@@ -135,7 +135,7 @@ func TestBuildTicketPromptPrefixIncludesInProgressRule(t *testing.T) {
 		t.Fatalf("expected harness prompt prefix to instruct using MCP update_ticket tool, got:\n%s", prefix)
 	}
 	if !strings.Contains(prefix, "list_projects") || !strings.Contains(prefix, "delete_ticket") {
-		t.Fatalf("expected harness prompt prefix to list Cardivore project and ticket MCP tools, got:\n%s", prefix)
+		t.Fatalf("expected harness prompt prefix to list Steel project and ticket MCP tools, got:\n%s", prefix)
 	}
 	if strings.Contains(prefix, "Invoke-RestMethod") || strings.Contains(prefix, "PATCH /tickets") {
 		t.Fatalf("expected harness prompt prefix to replace REST API instructions with MCP tools, got:\n%s", prefix)

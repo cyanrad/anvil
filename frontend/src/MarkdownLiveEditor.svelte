@@ -23,8 +23,8 @@
   import { indentUnit } from '@codemirror/language';
   import { markdown } from '@codemirror/lang-markdown';
   import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
-  import { SaveKnowledgeAsset } from '../bindings/cardivore/internal/store/store.js';
-  import type { ProjectPage } from '../bindings/cardivore/internal/store/models.js';
+  import { SaveKnowledgeAsset } from '../bindings/steel/internal/store/store.js';
+  import type { ProjectPage } from '../bindings/steel/internal/store/models.js';
   import {
     computeLineIndentChanges,
     indentLevelForLeading,

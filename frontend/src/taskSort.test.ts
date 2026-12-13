@@ -3,7 +3,7 @@ import type {
   TicketImportance,
   TicketStatus,
   TicketUrgency,
-} from '../bindings/cardivore/internal/store/models.js';
+} from '../bindings/steel/internal/store/models.js';
 import { sortColumnTickets } from './taskSort.ts';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {

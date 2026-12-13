@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { QuestionBlock, QuestionItem } from './agentMeta.js';
-  import type { QuestionAnswerInput } from '../bindings/cardivore/internal/agent/models.js';
+  import type { QuestionAnswerInput } from '../bindings/steel/internal/agent/models.js';
 
   let {
     block,

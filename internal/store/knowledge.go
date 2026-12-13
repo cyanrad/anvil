@@ -422,7 +422,7 @@ func (s *Store) KnowledgeAssetsDir(projectID string) string {
 	return filepath.Join(s.DataDir(), "knowledge", projectID, "assets")
 }
 
-// SaveKnowledgeAsset decodes a base64 image payload, stores it under ~/.cardivore/knowledge/<projectId>/assets/,
+// SaveKnowledgeAsset decodes a base64 image payload, stores it under ~/.steel/knowledge/<projectId>/assets/,
 // and returns the relative markdown path ("assets/<saved-filename>").
 func (s *Store) SaveKnowledgeAsset(projectID, filename, base64Data string) (string, error) {
 	if err := s.ensureProjectExists(projectID); err != nil {

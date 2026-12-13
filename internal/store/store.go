@@ -202,7 +202,7 @@ type Store struct {
 	dataDir string
 }
 
-// DataDir returns the directory containing the database and associated Cardivore config files (~/.cardivore).
+// DataDir returns the directory containing the database and associated Steel config files (~/.steel).
 func (s *Store) DataDir() string {
 	if s == nil {
 		return ""
@@ -251,7 +251,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	st := &Store{db: db, dataDir: filepath.Dir(dbPath)}
-	// Ensure config.json exists in ~/.cardivore synced with any previously persisted settings.
+	// Ensure config.json exists in ~/.steel synced with any previously persisted settings.
 	if _, err := os.Stat(st.configFilePath()); os.IsNotExist(err) {
 		if cfg, err := st.GetModelConfig(); err == nil {
 			_ = st.writeConfigFile(cfg)
@@ -518,7 +518,7 @@ func (s *Store) DeleteProject(id string) error {
 	if err := requireAffected(res, "project", id); err != nil {
 		return err
 	}
-	// Clean up Cardivore-owned asset folders for this project (never touches the user's project directory).
+	// Clean up Steel-owned asset folders for this project (never touches the user's project directory).
 	if s.dataDir != "" && id != "" && filepath.Base(id) == id && id != "." && id != ".." {
 		_ = os.RemoveAll(filepath.Join(s.dataDir, "knowledge", id))
 		_ = os.RemoveAll(filepath.Join(s.dataDir, "chat-attachments", id))

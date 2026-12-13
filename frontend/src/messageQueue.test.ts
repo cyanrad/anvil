@@ -1,4 +1,4 @@
-import type { EffortLevel } from '../bindings/cardivore/internal/agent/models.js';
+import type { EffortLevel } from '../bindings/steel/internal/agent/models.js';
 import {
   dequeueNext,
   enqueueMessage,

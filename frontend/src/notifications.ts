@@ -1,4 +1,4 @@
-import type { PendingApprovalItem } from '../bindings/cardivore/internal/store/models.js';
+import type { PendingApprovalItem } from '../bindings/steel/internal/store/models.js';
 import type { AgentStreamEvent } from './agentMeta.ts';
 
 export type NotificationKind = 'question' | 'approval' | 'done' | 'error';

@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"strings"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 const (
 	mcpProtocolVersion = "2025-03-26"
-	mcpServerName      = "cardivore"
+	mcpServerName      = "steel"
 	mcpServerVersion   = "1.0.0"
 )
 
@@ -58,7 +58,7 @@ type mcpToolResult struct {
 	IsError bool             `json:"isError,omitempty"`
 }
 
-// handleMCP implements a Streamable HTTP JSON-RPC 2.0 MCP endpoint for Cardivore projects and tickets.
+// handleMCP implements a Streamable HTTP JSON-RPC 2.0 MCP endpoint for Steel projects and tickets.
 func (r *Runner) handleMCP(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case http.MethodOptions:
@@ -102,9 +102,9 @@ func (r *Runner) handleMCP(w http.ResponseWriter, req *http.Request) {
 	sessionID := strings.TrimSpace(req.Header.Get("Mcp-Session-Id"))
 	if sessionID == "" {
 		if callCtx.runID != "" {
-			sessionID = "cardivore-" + callCtx.runID
+			sessionID = "steel-" + callCtx.runID
 		} else {
-			sessionID = "cardivore-" + newRunID()
+			sessionID = "steel-" + newRunID()
 		}
 	}
 
@@ -154,15 +154,15 @@ func (r *Runner) handleMCP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Runner) extractMCPCallContext(req *http.Request) mcpCallContext {
-	projectID := strings.TrimSpace(req.Header.Get("X-Cardivore-Project"))
+	projectID := strings.TrimSpace(req.Header.Get("X-Steel-Project"))
 	if projectID == "" {
 		projectID = strings.TrimSpace(req.URL.Query().Get("projectId"))
 	}
-	runID := strings.TrimSpace(req.Header.Get("X-Cardivore-Run"))
+	runID := strings.TrimSpace(req.Header.Get("X-Steel-Run"))
 	if runID == "" {
 		runID = strings.TrimSpace(req.URL.Query().Get("runId"))
 	}
-	chatID := strings.TrimSpace(req.Header.Get("X-Cardivore-Chat"))
+	chatID := strings.TrimSpace(req.Header.Get("X-Steel-Chat"))
 	if chatID == "" {
 		chatID = strings.TrimSpace(req.URL.Query().Get("chatId"))
 	}
@@ -225,7 +225,7 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": cardivoreMCPTools(),
+				"tools": steelMCPTools(),
 			},
 		}, true
 
@@ -257,11 +257,11 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 	}
 }
 
-func cardivoreMCPTools() []mcpToolDef {
+func steelMCPTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
 			Name:        "list_projects",
-			Description: "List all Cardivore projects with their IDs, names, folders, descriptions, documentation, and context.",
+			Description: "List all Steel projects with their IDs, names, folders, descriptions, documentation, and context.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -269,20 +269,20 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "get_project",
-			Description: "Get details for a Cardivore project. Defaults to the current active project if project_id is omitted.",
+			Description: "Get details for a Steel project. Defaults to the current active project if project_id is omitted.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"project_id": map[string]any{
 						"type":        "string",
-						"description": "Optional project ID; defaults to the current Cardivore project.",
+						"description": "Optional project ID; defaults to the current Steel project.",
 					},
 				},
 			},
 		},
 		{
 			Name:        "create_project",
-			Description: "Create a new Cardivore project bound to a local folder.",
+			Description: "Create a new Steel project bound to a local folder.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"name", "folder"},
@@ -298,11 +298,11 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "update_project",
-			Description: "Update fields on a Cardivore project (partial patch). Defaults to the current project if project_id is omitted.",
+			Description: "Update fields on a Steel project (partial patch). Defaults to the current project if project_id is omitted.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"project_id":    map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id":    map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"name":          map[string]any{"type": "string", "description": "Updated project name."},
 					"folder":        map[string]any{"type": "string", "description": "Updated local folder path."},
 					"status":        map[string]any{"type": "string", "enum": []string{"indefinite", "todo", "blocked", "in_progress", "cancelled", "done"}, "description": "Updated project Kanban status."},
@@ -318,7 +318,7 @@ func cardivoreMCPTools() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 				},
 			},
 		},
@@ -328,7 +328,7 @@ func cardivoreMCPTools() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"page_id":    map[string]any{"type": "string", "description": "Page ID (optional if title is provided)."},
 					"title":      map[string]any{"type": "string", "description": "Page title or slug (optional if page_id is provided)."},
 				},
@@ -341,7 +341,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"type":     "object",
 				"required": []string{"title", "content"},
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"page_id":    map[string]any{"type": "string", "description": "Optional existing page ID when renaming or targeting by ID."},
 					"title":      map[string]any{"type": "string", "description": "Page title (e.g. 'Architecture', 'Auth Flow')."},
 					"content":    map[string]any{"type": "string", "description": "Full markdown content of the page."},
@@ -355,7 +355,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"type":     "object",
 				"required": []string{"title", "content"},
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"title":      map[string]any{"type": "string", "description": "Target page title, slug, or ID."},
 					"content":    map[string]any{"type": "string", "description": "Markdown text to append to the page."},
 				},
@@ -368,7 +368,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"type":     "object",
 				"required": []string{"query"},
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"query":      map[string]any{"type": "string", "description": "Case-insensitive search substring."},
 				},
 			},
@@ -379,7 +379,7 @@ func cardivoreMCPTools() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"page_id":    map[string]any{"type": "string", "description": "Page ID to delete (optional if title is provided)."},
 					"title":      map[string]any{"type": "string", "description": "Page title or slug to delete (optional if page_id is provided)."},
 				},
@@ -387,13 +387,13 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "list_tickets",
-			Description: "List top-level Cardivore tickets (tasks) for a project, optionally filtered by status.",
+			Description: "List top-level Steel tickets (tasks) for a project, optionally filtered by status.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"project_id": map[string]any{
 						"type":        "string",
-						"description": "Optional project ID; defaults to the current Cardivore project.",
+						"description": "Optional project ID; defaults to the current Steel project.",
 					},
 					"status": map[string]any{
 						"type":        "string",
@@ -405,7 +405,7 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "get_ticket",
-			Description: "Get full details for a Cardivore ticket (task) by ID, including any child subtasks.",
+			Description: "Get full details for a Steel ticket (task) by ID, including any child subtasks.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"ticket_id"},
@@ -416,12 +416,12 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "create_ticket",
-			Description: "Create a new Cardivore ticket (task) or subtask under the current project (or specified project_id).",
+			Description: "Create a new Steel ticket (task) or subtask under the current project (or specified project_id).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"title"},
 				"properties": map[string]any{
-					"project_id":    map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Cardivore project."},
+					"project_id":    map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"parent_id":     map[string]any{"type": "string", "description": "Optional parent top-level ticket ID to create a subtask."},
 					"title":         map[string]any{"type": "string", "description": "Concise task title."},
 					"status":        map[string]any{"type": "string", "enum": []string{"todo", "blocked", "in_progress", "cancelled", "done"}, "description": "Initial status (default: todo)."},
@@ -435,7 +435,7 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "update_ticket",
-			Description: "Update a Cardivore ticket (partial patch). Moving to in_progress/todo/blocked executes immediately. Moving to done or cancelled queues a non-blocking user approval prompt in chat.",
+			Description: "Update a Steel ticket (partial patch). Moving to in_progress/todo/blocked executes immediately. Moving to done or cancelled queues a non-blocking user approval prompt in chat.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"ticket_id"},
@@ -453,7 +453,7 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "delete_ticket",
-			Description: "Request deletion of a Cardivore ticket. Queues a non-blocking delete approval prompt for the user in chat.",
+			Description: "Request deletion of a Steel ticket. Queues a non-blocking delete approval prompt for the user in chat.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"ticket_id"},
@@ -470,7 +470,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"properties": map[string]any{
 					"project_id": map[string]any{
 						"type":        "string",
-						"description": "Optional project ID; defaults to the current Cardivore project.",
+						"description": "Optional project ID; defaults to the current Steel project.",
 					},
 				},
 			},
@@ -501,7 +501,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"properties": map[string]any{
 					"project_id": map[string]any{
 						"type":        "string",
-						"description": "Optional project ID; defaults to the current Cardivore project.",
+						"description": "Optional project ID; defaults to the current Steel project.",
 					},
 					"file_path": map[string]any{
 						"type":        "string",
@@ -527,7 +527,7 @@ func cardivoreMCPTools() []mcpToolDef {
 				"properties": map[string]any{
 					"project_id": map[string]any{
 						"type":        "string",
-						"description": "Optional project ID; defaults to the current Cardivore project.",
+						"description": "Optional project ID; defaults to the current Steel project.",
 					},
 					"file_path": map[string]any{
 						"type":        "string",
@@ -555,7 +555,7 @@ func cardivoreMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "ask_user",
-			Description: "Ask the user one or more structured questions in the Cardivore chat UI (with optional multiple-choice options and custom text input) and wait for their response.",
+			Description: "Ask the user one or more structured questions in the Steel chat UI (with optional multiple-choice options and custom text input) and wait for their response.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"questions"},
@@ -637,7 +637,7 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 	}
 
 	if r.store == nil {
-		return mcpErrorResult("cardivore store is not initialized")
+		return mcpErrorResult("steel store is not initialized")
 	}
 
 	switch name {

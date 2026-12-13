@@ -7,13 +7,13 @@
     GetProviderUsage,
     ResolveApproval,
     StartProjectPrompt,
-  } from '../bindings/cardivore/internal/agent/runner.js';
+  } from '../bindings/steel/internal/agent/runner.js';
   import {
     EffortLevel,
     type ProviderOption,
     type ProviderUsage,
     type QuestionAnswerInput,
-  } from '../bindings/cardivore/internal/agent/models.js';
+  } from '../bindings/steel/internal/agent/models.js';
   import {
     GetChat,
     ListChatTickets,
@@ -22,14 +22,14 @@
     RewindChatMessages,
     SaveChatAttachment,
     SetChatWorkDir,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import type {
     ChatAttachment,
     ModelConfig,
     Project,
     Ticket,
     TicketStatus,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import type { AgentStreamEvent } from './agentMeta.js';
   import { resolveOverallDefault } from './modelConfig.js';
   import { STATUS_COLUMNS } from './taskMeta.js';
@@ -189,7 +189,7 @@
     onRunningChatsChange?.(runningChatIds(sessions));
   });
 
-  // Switch back to the centered Cardivore home screen (leaving any running chats active in the background).
+  // Switch back to the centered Steel home screen (leaving any running chats active in the background).
   let seenResetNonce = 0;
   $effect(() => {
     if (resetNonce !== seenResetNonce) {

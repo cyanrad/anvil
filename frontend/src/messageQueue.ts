@@ -1,5 +1,5 @@
-import type { EffortLevel } from '../bindings/cardivore/internal/agent/models.js';
-import type { ChatAttachment } from '../bindings/cardivore/internal/store/models.js';
+import type { EffortLevel } from '../bindings/steel/internal/agent/models.js';
+import type { ChatAttachment } from '../bindings/steel/internal/store/models.js';
 
 export interface QueuedMessage {
   id: string;

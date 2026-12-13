@@ -29,22 +29,22 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   eq(normalizeToolMeta('Bash'), { key: 'command', singular: 'command', plural: 'commands' }, 'Bash');
   eq(normalizeToolMeta('run_command'), { key: 'command', singular: 'command', plural: 'commands' }, 'Gemini run_command');
   eq(
-    normalizeToolMeta('cardivore:get_project_page'),
+    normalizeToolMeta('steel:get_project_page'),
     {
-      key: 'cardivore • get project page',
-      singular: 'Cardivore • Get Project Page',
-      plural: 'Cardivore • Get Project Page',
+      key: 'steel • get project page',
+      singular: 'Steel • Get Project Page',
+      plural: 'Steel • Get Project Page',
     },
     'MCP tool formats as Server • Tool Name',
   );
   eq(
-    formatDisplayToolName('plugin-cursor-ee6a5b3b38b58e21-cardivore:update_ticket'),
-    'Cardivore • Update Ticket',
+    formatDisplayToolName('plugin-cursor-ee6a5b3b38b58e21-steel:update_ticket'),
+    'Steel • Update Ticket',
     'legacy Cursor plugin-dir MCP name formats cleanly',
   );
   eq(
-    formatDisplayToolName('plugin-cardivore-cardivore:get_project_page'),
-    'Cardivore • Get Project Page',
+    formatDisplayToolName('plugin-steel-steel:get_project_page'),
+    'Steel • Get Project Page',
     'stable Cursor plugin-dir MCP name formats cleanly',
   );
   eq(
@@ -53,8 +53,8 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
     'repeated plugin-<x>-<x> MCP name formats with acronym preservation',
   );
   eq(
-    formatDisplayToolName('mcp__cardivore__update_ticket'),
-    'Cardivore • Update Ticket',
+    formatDisplayToolName('mcp__steel__update_ticket'),
+    'Steel • Update Ticket',
     'Claude mcp__<server>__<tool> formats cleanly',
   );
 }
@@ -69,10 +69,10 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
     makeTool('t3', 3, 'view_file'),
     { id: 'th-2', kind: 'thinking', text: 'Checking search...' },
     makeTool('t4', 4, 'Grep'),
-    makeTool('t5', 5, 'cardivore:update_ticket', 'running'),
+    makeTool('t5', 5, 'steel:update_ticket', 'running'),
     { id: 'txt-1', kind: 'text', text: 'Done!' },
   ];
-  // Bullets in section: thinking, Get MCP Tools, 2 reads, thinking, 1 search, Cardivore • Update Ticket = 6 (<= 7)
+  // Bullets in section: thinking, Get MCP Tools, 2 reads, thinking, 1 search, Steel • Update Ticket = 6 (<= 7)
   const grouped = groupDisplayParts(parts, true);
   eq(grouped.length, 7, '6 direct activity bullets + 1 final text');
   eq(grouped[0].kind, 'part', 'first thinking stays top-level');
@@ -167,16 +167,16 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   eq(pureOut.length, 9, 'pure thinking never wraps into 0 tool calls');
   eq(pureOut.every((x) => x.kind === 'part'), true, 'all pure thinking items stay standalone parts');
 
-  const single = groupDisplayParts([makeTool('m1', 1, 'cardivore:get_project_page')]);
+  const single = groupDisplayParts([makeTool('m1', 1, 'steel:get_project_page')]);
   eq(single.length, 1, 'single MCP tool grouped');
   if (single[0].kind === 'tool_group') {
-    eq(single[0].label, 'Cardivore • Get Project Page', 'clean Server • Tool label');
+    eq(single[0].label, 'Steel • Get Project Page', 'clean Server • Tool label');
     eq(single[0].showCount, false, 'hides leading 1 for single MCP tool');
   }
 
   const repeated = groupDisplayParts([
-    makeTool('m1', 1, 'cardivore:get_project_page'),
-    makeTool('m2', 2, 'cardivore:get_project_page'),
+    makeTool('m1', 1, 'steel:get_project_page'),
+    makeTool('m2', 2, 'steel:get_project_page'),
   ]);
   if (repeated[0].kind === 'tool_group') {
     eq(repeated[0].showCount, true, 'shows count for 2+ consecutive identical MCP calls');

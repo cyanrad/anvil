@@ -207,7 +207,7 @@ func isNativeQuestionToolName(name string) bool {
 	return false
 }
 
-func isCardivoreAskUserToolName(name string) bool {
+func isSteelAskUserToolName(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	return low == "ask_user" ||
 		strings.HasSuffix(low, ":ask_user") ||

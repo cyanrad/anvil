@@ -1,4 +1,4 @@
-import type { BranchInfo, PullRequestSummary, WorkflowRun } from '../bindings/cardivore/internal/git/models.js';
+import type { BranchInfo, PullRequestSummary, WorkflowRun } from '../bindings/steel/internal/git/models.js';
 
 export interface BadgeMeta {
   label: string;

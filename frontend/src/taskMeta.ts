@@ -2,7 +2,7 @@ import {
   TicketStatus,
   TicketImportance,
   TicketUrgency,
-} from '../bindings/cardivore/internal/store/models.js';
+} from '../bindings/steel/internal/store/models.js';
 
 export interface BadgeOption<T extends string> {
   value: T;

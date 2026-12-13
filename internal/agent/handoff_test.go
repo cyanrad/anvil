@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"cardivore/internal/appdir"
-	"cardivore/internal/store"
+	"steel/internal/appdir"
+	"steel/internal/store"
 )
 
 func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
@@ -81,7 +81,7 @@ func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
 		t.Fatalf("expected empty resumeID when switching to cursor, got %q", resumeID)
 	}
 	for _, want := range []string{
-		"[Cardivore Provider Handoff]",
+		"[Steel Provider Handoff]",
 		"Refactor the auth middleware to support API keys.",
 		"Assistant (claude / Opus)",
 		"- Tool Edit: internal/auth/middleware.go => updated VerifyToken to check X-API-Key header",
@@ -183,7 +183,7 @@ func TestBuildProviderHandoffBoundsInlineLengthAndWritesOverflow(t *testing.T) {
 	var overflowWritten string
 	out := buildProviderHandoffPrefix("chat-big", msgs, false, 1500, func(chatID, full string) string {
 		overflowWritten = full
-		return "/tmp/cardivore-handoff-chat-big.md"
+		return "/tmp/steel-handoff-chat-big.md"
 	})
 
 	if overflowWritten == "" {
@@ -195,7 +195,7 @@ func TestBuildProviderHandoffBoundsInlineLengthAndWritesOverflow(t *testing.T) {
 	if !strings.Contains(out, "LATEST INSTRUCTION: run final deploy check") {
 		t.Fatalf("expected latest turn preserved, got:\n%s", out)
 	}
-	if !strings.Contains(out, "/tmp/cardivore-handoff-chat-big.md") {
+	if !strings.Contains(out, "/tmp/steel-handoff-chat-big.md") {
 		t.Fatalf("expected overflow file path referenced in omission note, got:\n%s", out)
 	}
 	if len(out) > 2200 {
@@ -204,7 +204,7 @@ func TestBuildProviderHandoffBoundsInlineLengthAndWritesOverflow(t *testing.T) {
 }
 
 func TestGlobalAgentsPrefixAndHandoffDir(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".cardivore")
+	home := filepath.Join(t.TempDir(), ".steel")
 	paths, err := appdir.EnsureLayout(home, "")
 	if err != nil {
 		t.Fatalf("EnsureLayout: %v", err)
@@ -215,7 +215,7 @@ func TestGlobalAgentsPrefixAndHandoffDir(t *testing.T) {
 		t.Fatalf("expected empty prefix for starter AGENTS.md, got %q", got)
 	}
 
-	// Once user adds instructions to ~/.cardivore/AGENTS.md, inject them into runs.
+	// Once user adds instructions to ~/.steel/AGENTS.md, inject them into runs.
 	if err := os.WriteFile(paths.AgentsMD, []byte("# Global Rules\nPrefer Go stdlib.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestGlobalAgentsPrefixAndHandoffDir(t *testing.T) {
 		t.Fatalf("expected global AGENTS.md content in prefix, got %q", got)
 	}
 
-	// Overflow transcripts land under ~/.cardivore/handoffs/ instead of %TEMP%.
+	// Overflow transcripts land under ~/.steel/handoffs/ instead of %TEMP%.
 	overflow := writeHandoffOverflowFile(paths.Root, "chat-42", "full log body")
 	if !strings.HasPrefix(overflow, paths.HandoffsDir) {
 		t.Fatalf("expected overflow under %q, got %q", paths.HandoffsDir, overflow)
@@ -242,7 +242,7 @@ func TestBuildProjectContextPrefixAsContextMD(t *testing.T) {
 	}
 	defer st.ServiceShutdown()
 
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: t.TempDir()})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: t.TempDir()})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestBuildProjectContextPrefixAsContextMD(t *testing.T) {
 
 	got := buildProjectContextPrefix(st, proj.ID)
 	for _, want := range []string{
-		"[Project Context — Cardivore (CONTEXT.md)]",
+		"[Project Context — Steel (CONTEXT.md)]",
 		"Core architecture map.",
 		"[[Architecture Overview]]",
 		"[/Project Context]",
@@ -279,7 +279,7 @@ func TestBuildProjectContextPrefixAsContextMD(t *testing.T) {
 
 	// Harness prefix also explicitly identifies the main page as CONTEXT.md.
 	harness := buildTicketPromptPrefix(st, proj.ID, nil, "http://127.0.0.1:9999", "run-1")
-	if !strings.Contains(harness, "Main Project Context Page (CONTEXT.md): Cardivore") {
+	if !strings.Contains(harness, "Main Project Context Page (CONTEXT.md): Steel") {
 		t.Fatalf("expected harness prefix to declare main context page, got:\n%s", harness)
 	}
 
@@ -296,7 +296,7 @@ func TestBuildProjectContextPrefixAsContextMD(t *testing.T) {
 	if len(bounded) > maxProjectContextChars+300 {
 		t.Fatalf("expected bounded project context, got len=%d", len(bounded))
 	}
-	if !strings.Contains(bounded, `get_project_page("Cardivore")`) {
+	if !strings.Contains(bounded, `get_project_page("Steel")`) {
 		t.Fatalf("expected truncation hint to reference get_project_page, got:\n%s", bounded)
 	}
 }

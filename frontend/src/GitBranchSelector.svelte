@@ -5,16 +5,15 @@
     GetRepoInfo,
     ListBranches,
     ListWorktrees,
-    Push,
     StashAndSwitchBranch,
     SwitchBranch,
-  } from '../bindings/cardivore/internal/git/service.js';
+  } from '../bindings/steel/internal/git/service.js';
   import type {
     BranchInfo,
     DirtyFile,
     RepoInfo,
     WorktreeInfo,
-  } from '../bindings/cardivore/internal/git/models.js';
+  } from '../bindings/steel/internal/git/models.js';
   import {
     fileStatusMeta,
     isSamePath,
@@ -556,23 +555,6 @@
       creatingWt = false;
     }
   };
-
-  const handleQuickPush = async (): Promise<void> => {
-    if (!projectId || actionBusy) return;
-    actionBusy = true;
-    actionError = '';
-    actionMessage = '';
-    popoverEl?.focus();
-    try {
-      const res = await Push(projectId, workDir, repoInfo?.defaultRemote || '', repoInfo?.branch || '', false, false);
-      actionMessage = res.summary || 'Pushed successfully';
-      await refreshRepoInfo(projectId, workDir);
-    } catch (err) {
-      actionError = err instanceof Error ? err.message : String(err);
-    } finally {
-      actionBusy = false;
-    }
-  };
 </script>
 
 <svelte:window onmousedown={handleWindowMouseDown} onkeydown={handleWindowKeydown} />
@@ -917,19 +899,6 @@
             </div>
           {/if}
         </div>
-
-        {#if !createWtOpen && (repoInfo.remotes?.length ?? 0) > 0}
-          <div class="pop-foot">
-            <button
-              type="button"
-              class="foot-btn"
-              disabled={actionBusy}
-              onclick={() => void handleQuickPush()}
-            >
-              {actionBusy ? 'PUSHING...' : `PUSH${repoInfo.ahead > 0 ? ` (↑${repoInfo.ahead})` : ''}`}
-            </button>
-          </div>
-        {/if}
       </div>
     {/if}
   </div>
@@ -1258,7 +1227,7 @@
     flex: 0 0 auto;
   }
 
-  /* LED-lit plus button matching Cardivore's groove + dotted LED icon aesthetic. */
+  /* LED-lit plus button matching Steel's groove + dotted LED icon aesthetic. */
   .led-plus-btn {
     width: 20px;
     height: 20px;
@@ -1731,36 +1700,6 @@
 
   .mini-tag.wt {
     color: #7dd3fc;
-  }
-
-  .pop-foot {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding: 2px 10px 8px;
-  }
-
-  .foot-btn {
-    padding: 2px 0;
-    border: none;
-    background: transparent;
-    color: #71717a;
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-shadow:
-      0 -1px 0 rgba(0, 0, 0, 0.95),
-      0 0.75px 0 rgba(255, 255, 255, 0.13);
-    cursor: pointer;
-    transition: color 140ms ease, text-shadow 140ms ease;
-  }
-
-  .foot-btn:is(:hover, :focus-visible):not(:disabled) {
-    outline: none;
-    color: #e4e4e7;
-    text-shadow:
-      0 0 3px rgba(228, 228, 231, 0.35),
-      0 0 7px rgba(161, 161, 170, 0.18);
   }
 
   /* Uncommitted changes warning modal */

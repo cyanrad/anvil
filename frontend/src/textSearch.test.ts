@@ -17,19 +17,19 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
 
 // 1) Case-insensitive and case-sensitive non-overlapping matches.
 {
-  const matches = findTextMatches('Cardivore card CARDIVORE', 'card');
+  const matches = findTextMatches('Steel steel STEEL', 'steel');
   eq(
     matches,
     [
-      { from: 0, to: 4 },
-      { from: 10, to: 14 },
-      { from: 15, to: 19 },
+      { from: 0, to: 5 },
+      { from: 6, to: 11 },
+      { from: 12, to: 17 },
     ],
     'case-insensitive matches',
   );
 
-  const sensitive = findTextMatches('Cardivore card CARDIVORE', 'card', true);
-  eq(sensitive, [{ from: 10, to: 14 }], 'case-sensitive matches');
+  const sensitive = findTextMatches('Steel steel STEEL', 'steel', true);
+  eq(sensitive, [{ from: 6, to: 11 }], 'case-sensitive matches');
 
   // Non-overlapping semantics ("aaaa" with "aa" -> 2 matches, not 3).
   eq(

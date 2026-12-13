@@ -70,20 +70,20 @@ jobs:
 
       - name: Generate SHA-256 checksum
         run: |
-          $exe = "build/release/cardivore.exe"
+          $exe = "build/release/steel.exe"
           if (-not (Test-Path $exe)) {
             throw "Expected build output not found at $exe"
           }
           $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  cardivore.exe" | Out-File -FilePath build/release/SHA256SUMS.txt -Encoding ascii
+          "$hash  steel.exe" | Out-File -FilePath build/release/SHA256SUMS.txt -Encoding ascii
           Get-Content build/release/SHA256SUMS.txt
 
       - name: Upload Windows executable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cardivore-windows-amd64
+          name: steel-windows-amd64
           path: |
-            build/release/cardivore.exe
+            build/release/steel.exe
             build/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -103,7 +103,7 @@ jobs:
       - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
-          name: cardivore-windows-amd64
+          name: steel-windows-amd64
           path: dist
 
       - name: Create or update GitHub Release
@@ -113,9 +113,9 @@ jobs:
           $tag = "${{ github.ref_name }}"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/cardivore.exe dist/SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+            gh release upload $tag dist/steel.exe dist/SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
           } else {
-            gh release create $tag dist/cardivore.exe dist/SHA256SUMS.txt `
+            gh release create $tag dist/steel.exe dist/SHA256SUMS.txt `
               --repo "${{ github.repository }}" `
               --title "$tag" `
               --generate-notes

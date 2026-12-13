@@ -4,14 +4,14 @@
     DeleteTicket,
     ListProjectTickets,
     UpdateTicket,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import {
     TicketStatus,
     type Project,
     type Ticket,
     type TicketImportance,
     type TicketUrgency,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import {
     IMPORTANCE_OPTIONS,
     STATUS_COLUMNS,
@@ -938,7 +938,7 @@
     opacity: 0.6;
   }
 
-  /* Carved recessed column kept consistent with Cardivore's etched metal blocks. */
+  /* Carved recessed column kept consistent with Steel's etched metal blocks. */
   .column {
     min-height: 0;
     display: flex;

@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 const (
@@ -37,7 +37,7 @@ type Service struct {
 	store *store.Store
 }
 
-// NewService constructs a Git & GitHub Wails service backed by the Cardivore store.
+// NewService constructs a Git & GitHub Wails service backed by the Steel store.
 func NewService(st *store.Store) *Service {
 	return &Service{store: st}
 }

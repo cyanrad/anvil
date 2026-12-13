@@ -12,7 +12,7 @@ import (
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	// Include a space in the path to verify URI DSN escaping on Windows.
-	dbPath := filepath.Join(t.TempDir(), "cardivore data", "cardivore.db")
+	dbPath := filepath.Join(t.TempDir(), "steel data", "steel.db")
 	st, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -213,7 +213,7 @@ func TestFlatTicketsAndSubtasks(t *testing.T) {
 
 func TestPromptHistoryIsolationAndSubtaskRestrictions(t *testing.T) {
 	st := openTestStore(t)
-	proj, err := st.CreateProject(CreateProjectInput{Name: "Cardivore", Folder: makeDir(t, "cardivore")})
+	proj, err := st.CreateProject(CreateProjectInput{Name: "Steel", Folder: makeDir(t, "steel")})
 	if err != nil {
 		t.Fatal(err)
 	}

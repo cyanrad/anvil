@@ -10,14 +10,14 @@ import (
 
 const (
 	// HomeDirName is the dot-directory placed inside the user's home folder (like ~/.claude and ~/.codex).
-	HomeDirName = ".cardivore"
+	HomeDirName = ".steel"
 
-	// DefaultAgentsMD is created on first launch when ~/.cardivore/AGENTS.md does not exist yet.
-	DefaultAgentsMD = "# Cardivore Global Agent Instructions\n\n" +
-		"<!-- Add persistent rules, conventions, and context here that apply across all Cardivore projects and providers. -->\n"
+	// DefaultAgentsMD is created on first launch when ~/.steel/AGENTS.md does not exist yet.
+	DefaultAgentsMD = "# Steel Global Agent Instructions\n\n" +
+		"<!-- Add persistent rules, conventions, and context here that apply across all Steel projects and providers. -->\n"
 )
 
-// Paths describes every non-executable file and directory managed inside ~/.cardivore.
+// Paths describes every non-executable file and directory managed inside ~/.steel.
 type Paths struct {
 	Root        string
 	DBPath      string
@@ -26,9 +26,9 @@ type Paths struct {
 	HandoffsDir string
 }
 
-// ResolveHomeDir returns $CARDIVORE_HOME if set, otherwise ~/.cardivore.
+// ResolveHomeDir returns $STEEL_HOME if set, otherwise ~/.steel.
 func ResolveHomeDir() (string, error) {
-	if override := strings.TrimSpace(os.Getenv("CARDIVORE_HOME")); override != "" {
+	if override := strings.TrimSpace(os.Getenv("STEEL_HOME")); override != "" {
 		return filepath.Clean(override), nil
 	}
 	userHome, err := os.UserHomeDir()
@@ -43,15 +43,15 @@ func PathsFor(homeDir string) Paths {
 	root := filepath.Clean(homeDir)
 	return Paths{
 		Root:        root,
-		DBPath:      filepath.Join(root, "cardivore.db"),
+		DBPath:      filepath.Join(root, "steel.db"),
 		ConfigPath:  filepath.Join(root, "config.json"),
 		AgentsMD:    filepath.Join(root, "AGENTS.md"),
 		HandoffsDir: filepath.Join(root, "handoffs"),
 	}
 }
 
-// Init resolves ~/.cardivore, ensures its directory layout & starter files exist,
-// and non-destructively migrates any legacy %APPDATA%/cardivore/cardivore.db into ~/.cardivore/cardivore.db.
+// Init resolves ~/.steel, ensures its directory layout & starter files exist,
+// and non-destructively migrates any legacy %APPDATA%/steel/steel.db into ~/.steel/steel.db.
 func Init() (Paths, error) {
 	homeDir, err := ResolveHomeDir()
 	if err != nil {
@@ -59,18 +59,18 @@ func Init() (Paths, error) {
 	}
 	var legacyDB string
 	if cfgDir, err := os.UserConfigDir(); err == nil {
-		legacyDB = filepath.Join(cfgDir, "cardivore", "cardivore.db")
+		legacyDB = filepath.Join(cfgDir, "steel", "steel.db")
 	}
 	return EnsureLayout(homeDir, legacyDB)
 }
 
-// EnsureLayout creates ~/.cardivore, migrates legacyDBPath if present and target DB is absent,
+// EnsureLayout creates ~/.steel, migrates legacyDBPath if present and target DB is absent,
 // and seeds AGENTS.md if missing.
 func EnsureLayout(homeDir, legacyDBPath string) (Paths, error) {
 	paths := PathsFor(homeDir)
 
 	if err := os.MkdirAll(paths.Root, 0o755); err != nil {
-		return Paths{}, fmt.Errorf("create cardivore home: %w", err)
+		return Paths{}, fmt.Errorf("create steel home: %w", err)
 	}
 	if err := os.MkdirAll(paths.HandoffsDir, 0o755); err != nil {
 		return Paths{}, fmt.Errorf("create handoffs dir: %w", err)

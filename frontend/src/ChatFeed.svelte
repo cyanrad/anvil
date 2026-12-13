@@ -1,10 +1,18 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import type { QuestionAnswerInput } from '../bindings/cardivore/internal/agent/models.js';
-  import type { ChatAttachment, Ticket } from '../bindings/cardivore/internal/store/models.js';
-  import { effortMeta, providerMeta, type ChecklistItem } from './agentMeta.js';
+  import type { QuestionAnswerInput } from '../bindings/steel/internal/agent/models.js';
+  import type { ChatAttachment, Ticket } from '../bindings/steel/internal/store/models.js';
+  import { effortMeta, providerMeta } from './agentMeta.js';
   import { extractAssistantCopyText } from './chatActions.js';
   import type { ChatMessagePart, ChatToolCall } from './chatTimeline.js';
+  import {
+    checklistPartKey,
+    checklistProgress,
+    getActiveChecklistItem,
+    isChecklistOpen,
+    partitionChecklistParts,
+    toggleChecklistOpen,
+  } from './checklistState.js';
   import FindBar from './FindBar.svelte';
   import { renderMarkdown } from './markdown.js';
   import { splitUserTicketMentions } from './promptSerialize.js';
@@ -67,13 +75,6 @@
     return msg.text.trim().length > 0 ? [{ id: 'text', kind: 'text', text: msg.text }] : [];
   };
 
-  const checklistProgress = (items: ChecklistItem[]): { done: number; total: number; pct: number } => {
-    const activeItems = items.filter((item) => item.status !== 'cancelled');
-    const total = activeItems.length || items.length;
-    const done = activeItems.filter((item) => item.status === 'completed').length;
-    return { done, total, pct: total > 0 ? Math.round((done / total) * 100) : 0 };
-  };
-
   let {
     sessionKey = '',
     messages,
@@ -109,6 +110,7 @@
   let thinkingOpen = $state<Record<string, boolean>>({});
   let toolOpen = $state<Record<string, boolean>>({});
   let toolGroupOpen = $state<Record<string, boolean>>({});
+  let checklistOpen = $state<Record<string, boolean>>({});
   let copiedMap = $state<Record<string, boolean>>({});
   let editingMsgId = $state<string | null>(null);
   let editingDraft = $state('');
@@ -564,9 +566,12 @@
     }
   });
 
-  // Re-index thread highlights when thinking/tool panels expand or collapse while Find is open.
+  // Re-index thread highlights when thinking/tool/checklist panels expand or collapse while Find is open.
   $effect(() => {
-    const _expandTrack = `${Object.keys(thinkingOpen).filter((k) => thinkingOpen[k]).length}:${Object.keys(toolOpen).filter((k) => toolOpen[k]).length}:${Object.keys(toolGroupOpen).filter((k) => toolGroupOpen[k]).length}`;
+    const checklistTrack = Object.entries(checklistOpen)
+      .map(([k, v]) => `${k}:${v}`)
+      .join(',');
+    const _expandTrack = `${Object.keys(thinkingOpen).filter((k) => thinkingOpen[k]).length}:${Object.keys(toolOpen).filter((k) => toolOpen[k]).length}:${Object.keys(toolGroupOpen).filter((k) => toolGroupOpen[k]).length}:${checklistTrack}`;
     void _expandTrack;
     if (findOpen && findQuery) {
       void refreshThreadFind(false, false);
@@ -746,7 +751,8 @@
         {@const pMeta = providerMeta(msg.providerId ?? 'gemini', 'Gemini')}
         {@const eMeta = effortMeta(msg.effort ?? 'high')}
         {@const visibleParts = getVisibleParts(msg)}
-        {@const displayItems = groupDisplayParts(visibleParts, Boolean(msg.streaming))}
+        {@const { bodyParts, checklistParts } = partitionChecklistParts(visibleParts)}
+        {@const displayItems = groupDisplayParts(bodyParts, Boolean(msg.streaming))}
         <article class="msg-assistant" class:streaming={Boolean(msg.streaming)}>
           <div class="assistant-meta">
             <span class="meta-provider" style="color: {pMeta.color}">{pMeta.label.toUpperCase()}</span>
@@ -802,7 +808,7 @@
 
           {#snippet thinkingRow(thinkPart: ChatMessagePart, thinkIdx: number, nested: boolean)}
             {@const thinkKey = thinkingPartKey(msg.id, thinkPart.id)}
-            {@const thinkActive = !nested && isThinkingPartActive(Boolean(msg.streaming), visibleParts, thinkIdx)}
+            {@const thinkActive = !nested && isThinkingPartActive(Boolean(msg.streaming), bodyParts, thinkIdx)}
             {@const thinkOpen = isThinkingOpen(thinkingOpen, msg.id, thinkPart.id, thinkActive)}
             <div class="tool-group thinking-group" class:nested-thinking={nested} class:expanded={thinkOpen}>
               <button
@@ -943,64 +949,129 @@
                 {@render thinkingRow(part, idx, false)}
               {:else if part.kind === 'tool' && part.tool}
                 {@render toolCard(part)}
-              {:else if part.kind === 'checklist' && part.checklist}
-                {@const progress = checklistProgress(part.checklist.items)}
-                <section class="checklist-card" aria-label={part.checklist.title || 'Agent checklist'}>
-                  <header class="checklist-head">
-                    <span class="checklist-title">
-                      {(part.checklist.title || 'WORKING ON').toUpperCase()}
-                    </span>
-                    <span class="checklist-count">{progress.done}/{progress.total}</span>
-                  </header>
-                  <div class="checklist-track" aria-hidden="true">
-                    <div class="checklist-fill" style="width: {progress.pct}%"></div>
-                  </div>
-                  <ul class="checklist-items">
-                    {#each part.checklist.items as cItem, itemIdx (cItem.id || `${itemIdx}-${cItem.text}`)}
-                      <li
-                        class="checklist-item"
-                        class:completed={cItem.status === 'completed'}
-                        class:in-progress={cItem.status === 'in_progress'}
-                        class:cancelled={cItem.status === 'cancelled'}
-                      >
-                        <span class="checklist-icon" aria-hidden="true">
-                          {#if cItem.status === 'completed'}
-                            <svg viewBox="0 0 12 12" fill="none">
-                              <path
-                                d="M2.5 6.2L5 8.7L9.5 3.6"
-                                stroke="currentColor"
-                                stroke-width="1.6"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                              />
-                            </svg>
-                          {:else if cItem.status === 'in_progress'}
-                            <span class="checklist-pulse-dot"></span>
-                          {:else if cItem.status === 'cancelled'}
-                            <span class="checklist-cancel-x">×</span>
-                          {:else}
-                            <span class="checklist-pending-ring"></span>
-                          {/if}
-                        </span>
-                        <span class="checklist-text">
-                          {msg.streaming && cItem.status === 'in_progress' && cItem.activeForm
-                            ? cItem.activeForm
-                            : cItem.text}
-                        </span>
-                      </li>
-                    {/each}
-                  </ul>
-                </section>
               {:else if part.kind === 'question' && part.question}
                 <QuestionCard block={part.question} onAnswer={onAnswerQuestion} />
               {:else if part.kind === 'text'}
                 <div class="assistant-body md">
                   {@html renderMarkdown(part.text ?? '')}
-                  {#if msg.streaming && idx === visibleParts.length - 1}
+                  {#if msg.streaming && idx === bodyParts.length - 1}
                     <span class="stream-cursor" aria-hidden="true"></span>
                   {/if}
                 </div>
               {/if}
+            {/if}
+          {/each}
+
+          {#each checklistParts as part (part.id)}
+            {#if part.checklist}
+              {@const progress = checklistProgress(part.checklist.items)}
+              {@const clKey = checklistPartKey(msg.id, part.id)}
+              {@const clDefaultOpen = Boolean(msg.streaming)}
+              {@const clOpen = isChecklistOpen(checklistOpen, msg.id, part.id, clDefaultOpen)}
+              {@const activeStep = getActiveChecklistItem(part.checklist.items)}
+              {@const allDone = progress.total > 0 && progress.done === progress.total}
+              <section
+                class="checklist-card"
+                class:expanded={clOpen}
+                class:streaming={Boolean(msg.streaming)}
+                class:complete={allDone}
+                aria-label={part.checklist.title || 'Agent checklist'}
+              >
+                <button
+                  type="button"
+                  class="checklist-head"
+                  aria-expanded={clOpen}
+                  onclick={() => {
+                    checklistOpen = toggleChecklistOpen(checklistOpen, clKey, clOpen, clDefaultOpen);
+                  }}
+                >
+                  <span class="checklist-head-left">
+                    {#if !clOpen && allDone}
+                      <svg class="checklist-done-check" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                        <path
+                          d="M2.5 6.2L5 8.7L9.5 3.6"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    {:else if !clOpen && msg.streaming && activeStep}
+                      <span class="checklist-pulse-dot" aria-hidden="true"></span>
+                    {/if}
+                    <span class="checklist-title">
+                      {(part.checklist.title || 'WORKING ON').toUpperCase()}
+                    </span>
+                    {#if !clOpen && msg.streaming && activeStep}
+                      <span class="checklist-summary">
+                        {activeStep.activeForm || activeStep.text}
+                      </span>
+                    {/if}
+                  </span>
+                  <span class="checklist-head-right">
+                    <span class="checklist-count" class:complete={allDone}>
+                      {progress.done}/{progress.total}
+                    </span>
+                    <svg
+                      class="checklist-chevron"
+                      class:open={clOpen}
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M4.25 2.75L7.75 6L4.25 9.25"
+                        stroke="currentColor"
+                        stroke-width="1.35"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </span>
+                </button>
+                <div class="checklist-track" aria-hidden="true">
+                  <div class="checklist-fill" style="width: {progress.pct}%"></div>
+                </div>
+                {#if clOpen}
+                  <div class="checklist-body" transition:reveal={{ duration: 200 }}>
+                    <ul class="checklist-items">
+                      {#each part.checklist.items as cItem, itemIdx (cItem.id || `${itemIdx}-${cItem.text}`)}
+                        <li
+                          class="checklist-item"
+                          class:completed={cItem.status === 'completed'}
+                          class:in-progress={cItem.status === 'in_progress'}
+                          class:cancelled={cItem.status === 'cancelled'}
+                        >
+                          <span class="checklist-icon" aria-hidden="true">
+                            {#if cItem.status === 'completed'}
+                              <svg viewBox="0 0 12 12" fill="none">
+                                <path
+                                  d="M2.5 6.2L5 8.7L9.5 3.6"
+                                  stroke="currentColor"
+                                  stroke-width="1.6"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                />
+                              </svg>
+                            {:else if cItem.status === 'in_progress'}
+                              <span class="checklist-pulse-dot"></span>
+                            {:else if cItem.status === 'cancelled'}
+                              <span class="checklist-cancel-x">×</span>
+                            {:else}
+                              <span class="checklist-pending-ring"></span>
+                            {/if}
+                          </span>
+                          <span class="checklist-text">
+                            {msg.streaming && cItem.status === 'in_progress' && cItem.activeForm
+                              ? cItem.activeForm
+                              : cItem.text}
+                          </span>
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
+              </section>
             {/if}
           {/each}
 
@@ -2248,11 +2319,17 @@
   }
 
   .checklist-head {
+    width: 100%;
     padding: 7px 12px;
+    border: none;
+    background-color: transparent;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
     background-image: radial-gradient(
       circle 0.65px at 50% 50%,
       rgba(255, 255, 255, 0.07) 100%,
@@ -2260,13 +2337,55 @@
     );
     background-size: 7px 7px;
     user-select: none;
+    transition: background-color 140ms ease;
+  }
+
+  .checklist-head:hover {
+    background-color: rgba(255, 255, 255, 0.025);
+  }
+
+  .checklist-head:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  }
+
+  .checklist-head-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .checklist-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+
+  .checklist-done-check {
+    width: 11px;
+    height: 11px;
+    color: #4ade80;
+    flex: 0 0 auto;
   }
 
   .checklist-title {
+    flex: 0 0 auto;
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.14em;
     color: #a1a1aa;
+  }
+
+  .checklist-summary {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: #d4d4d8;
   }
 
   .checklist-count {
@@ -2275,6 +2394,29 @@
     letter-spacing: 0.08em;
     font-variant-numeric: tabular-nums;
     color: #71717a;
+  }
+
+  .checklist-count.complete {
+    color: #86efac;
+  }
+
+  .checklist-chevron {
+    width: 11px;
+    height: 11px;
+    color: #71717a;
+    flex: 0 0 auto;
+    transition:
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 140ms ease;
+  }
+
+  .checklist-chevron.open {
+    transform: rotate(90deg);
+  }
+
+  .checklist-head:hover .checklist-chevron,
+  .checklist-head:focus-visible .checklist-chevron {
+    color: #d4d4d8;
   }
 
   .checklist-track {
@@ -2288,6 +2430,10 @@
     background: #4ade80;
     box-shadow: 0 0 6px rgba(74, 222, 128, 0.5);
     transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .checklist-body {
+    overflow: hidden;
   }
 
   .checklist-items {
@@ -2339,10 +2485,15 @@
   .checklist-pulse-dot {
     width: 6px;
     height: 6px;
+    flex: 0 0 auto;
     border-radius: 50%;
     background: #60a5fa;
     box-shadow: 0 0 7px rgba(96, 165, 250, 0.85);
     animation: pulse 1s ease-in-out infinite;
+  }
+
+  .checklist-card:not(.streaming) .checklist-pulse-dot {
+    animation: none;
   }
 
   .checklist-pending-ring {

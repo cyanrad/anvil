@@ -3,14 +3,14 @@
   import {
     CreateTicket,
     UpdateTicket,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import {
     TicketStatus,
     TicketImportance,
     TicketUrgency,
     type Project,
     type Ticket,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import {
     STATUS_COLUMNS,
     IMPORTANCE_OPTIONS,

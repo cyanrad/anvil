@@ -57,10 +57,10 @@ func TestCursorUpdateTodosAndAskQuestion(t *testing.T) {
 		t.Fatalf("unexpected question block: %#v", evQ.Question)
 	}
 
-	// Suppress duplicate generic tool card for Cardivore's own ask_user MCP tool.
-	mcpAsk := `{"type":"tool_call","subtype":"started","call_id":"call-mcp-1","session_id":"sess-1","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":"cardivore","toolName":"ask_user","args":{"questions":[]}}}}}`
+	// Suppress duplicate generic tool card for Steel's own ask_user MCP tool.
+	mcpAsk := `{"type":"tool_call","subtype":"started","call_id":"call-mcp-1","session_id":"sess-1","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":"steel","toolName":"ask_user","args":{"questions":[]}}}}}`
 	if _, ok := parseCursorStreamLine("run-1", mcpAsk); ok {
-		t.Fatalf("expected cardivore:ask_user mcpToolCall to be suppressed")
+		t.Fatalf("expected steel:ask_user mcpToolCall to be suppressed")
 	}
 }
 
@@ -89,10 +89,10 @@ func TestClaudeTodoWriteTaskAndAskUserQuestion(t *testing.T) {
 		t.Fatalf("unexpected claude question: %#v", evAsk[0].Question)
 	}
 
-	// Suppress mcp__cardivore__ask_user raw tool_use.
-	mcpAsk := `{"type":"assistant","session_id":"c-1","message":{"content":[{"type":"tool_use","id":"tu-4","name":"mcp__cardivore__ask_user","input":{"questions":[]}}]}}`
+	// Suppress mcp__steel__ask_user raw tool_use.
+	mcpAsk := `{"type":"assistant","session_id":"c-1","message":{"content":[{"type":"tool_use","id":"tu-4","name":"mcp__steel__ask_user","input":{"questions":[]}}]}}`
 	if got := parseClaudeStreamLines("run-c", mcpAsk); len(got) != 0 {
-		t.Fatalf("expected mcp__cardivore__ask_user to be suppressed, got %#v", got)
+		t.Fatalf("expected mcp__steel__ask_user to be suppressed, got %#v", got)
 	}
 }
 

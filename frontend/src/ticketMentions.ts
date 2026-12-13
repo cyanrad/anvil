@@ -1,4 +1,4 @@
-import type { Ticket, TicketStatus } from '../bindings/cardivore/internal/store/models.js';
+import type { Ticket, TicketStatus } from '../bindings/steel/internal/store/models.js';
 import { sortColumnTickets } from './taskSort.ts';
 
 export const MENTION_LIMIT = 5;

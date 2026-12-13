@@ -506,7 +506,7 @@ func (s *Service) StashAndSwitchBranch(projectID, workDir, branchName string, cr
 	stashed := false
 	dirtyFiles, _ := listDirtyFiles(targetDir)
 	if len(dirtyFiles) > 0 {
-		msg := fmt.Sprintf("cardivore: auto-stash before switching to %s", branch)
+		msg := fmt.Sprintf("steel: auto-stash before switching to %s", branch)
 		if _, err := runGit(targetDir, defaultGitTimeout, "stash", "push", "-u", "-m", msg); err != nil {
 			return SwitchBranchResult{}, fmt.Errorf("stash changes: %w", err)
 		}
@@ -663,7 +663,7 @@ func parseWorktreesPorcelain(out string) []WorktreeInfo {
 	return list
 }
 
-// CreateWorktree creates a new git worktree in an isolated directory under ~/.cardivore/worktrees
+// CreateWorktree creates a new git worktree in an isolated directory under ~/.steel/worktrees
 // (or input.CustomPath) without holding any global application lock.
 func (s *Service) CreateWorktree(projectID string, input CreateWorktreeInput) (WorktreeInfo, error) {
 	proj, err := s.resolveProjectFolder(projectID)
@@ -679,7 +679,7 @@ func (s *Service) CreateWorktree(projectID string, input CreateWorktreeInput) (W
 	if targetPath == "" {
 		baseRoot := filepath.Join(s.store.DataDir(), "worktrees")
 		if s.store.DataDir() == "" {
-			baseRoot = filepath.Join(filepath.Dir(cleanAbsPath(proj.Folder)), ".cardivore-worktrees")
+			baseRoot = filepath.Join(filepath.Dir(cleanAbsPath(proj.Folder)), ".steel-worktrees")
 		}
 		projShort := proj.ID
 		if len(projShort) > 8 {

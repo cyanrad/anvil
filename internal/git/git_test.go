@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 func setupTestGitRepo(t *testing.T) (*store.Store, *Service, store.Project) {
 	t.Helper()
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "cardivore.db")
+	dbPath := filepath.Join(dataDir, "steel.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -40,10 +40,10 @@ func initRepoWithCommit(t *testing.T, svc *Service, proj store.Project) {
 	if _, err := svc.InitRepo(proj.ID); err != nil {
 		t.Fatalf("InitRepo: %v", err)
 	}
-	if _, err := runGit(proj.Folder, defaultGitTimeout, "config", "user.name", "Cardivore Test"); err != nil {
+	if _, err := runGit(proj.Folder, defaultGitTimeout, "config", "user.name", "Steel Test"); err != nil {
 		t.Fatalf("git config user.name: %v", err)
 	}
-	if _, err := runGit(proj.Folder, defaultGitTimeout, "config", "user.email", "test@cardivore.local"); err != nil {
+	if _, err := runGit(proj.Folder, defaultGitTimeout, "config", "user.email", "test@steel.local"); err != nil {
 		t.Fatalf("git config user.email: %v", err)
 	}
 	readme := filepath.Join(proj.Folder, "README.md")
@@ -92,7 +92,7 @@ func TestRepoInfoNonGitAndGit(t *testing.T) {
 	}
 
 	initRepoWithCommit(t, svc, proj)
-	if err := svc.AddRemote(proj.ID, "", "origin", "https://github.com/acme/cardivore-demo.git"); err != nil {
+	if err := svc.AddRemote(proj.ID, "", "origin", "https://github.com/acme/steel-demo.git"); err != nil {
 		t.Fatalf("AddRemote: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestRepoInfoNonGitAndGit(t *testing.T) {
 	if info.Branch == "" || info.HeadSHA == "" {
 		t.Fatalf("expected non-empty branch and head sha, got %+v", info)
 	}
-	if !info.HasGitHubRemote || info.GitHubOwner != "acme" || info.GitHubRepo != "cardivore-demo" {
+	if !info.HasGitHubRemote || info.GitHubOwner != "acme" || info.GitHubRepo != "steel-demo" {
 		t.Fatalf("expected GitHub remote parsed, got %+v", info)
 	}
 	if info.Dirty {

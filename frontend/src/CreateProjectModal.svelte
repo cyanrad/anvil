@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CreateProject } from '../bindings/cardivore/internal/store/store.js';
-  import { ProjectStatus, type Project } from '../bindings/cardivore/internal/store/models.js';
+  import { CreateProject } from '../bindings/steel/internal/store/store.js';
+  import { ProjectStatus, type Project } from '../bindings/steel/internal/store/models.js';
   import { PROJECT_STATUS_COLUMNS } from './projectMeta.js';
 
   let {

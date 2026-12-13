@@ -1,70 +1,25 @@
 <script lang="ts">
   let { active = false }: { active?: boolean } = $props();
 
-  // Exact 5x7 NDOT-57 dot-matrix glyphs (I is 3x7) matching the CARDIVORE reference wordmark.
+  // Exact 5x7 NDOT-57 dot-matrix glyphs matching the STEEL wordmark.
   const GLYPHS: Record<string, string[]> = {
-    C: [
+    S: [
       '.###.',
       '#...#',
       '#....',
-      '#....',
-      '#....',
+      '.###.',
+      '....#',
       '#...#',
       '.###.',
     ],
-    A: [
-      '..#..',
-      '.#.#.',
-      '#...#',
-      '#...#',
+    T: [
       '#####',
-      '#...#',
-      '#...#',
-    ],
-    R: [
-      '####.',
-      '#...#',
-      '#...#',
-      '####.',
-      '#.#..',
-      '#..#.',
-      '#...#',
-    ],
-    D: [
-      '####.',
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '####.',
-    ],
-    I: [
-      '###',
-      '.#.',
-      '.#.',
-      '.#.',
-      '.#.',
-      '.#.',
-      '###',
-    ],
-    V: [
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '.#.#.',
       '..#..',
-    ],
-    O: [
-      '.###.',
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '#...#',
-      '.###.',
+      '..#..',
+      '..#..',
+      '..#..',
+      '..#..',
+      '..#..',
     ],
     E: [
       '#####',
@@ -75,9 +30,18 @@
       '#....',
       '#####',
     ],
+    L: [
+      '#....',
+      '#....',
+      '#....',
+      '#....',
+      '#....',
+      '#....',
+      '#####',
+    ],
   };
 
-  const WORD = 'CARDIVORE';
+  const WORD = 'STEEL';
   const ROWS = 7;
   const LETTER_GAP = 2;
   const PITCH = 10;
@@ -122,7 +86,7 @@
     aria-hidden="true"
   >
     <defs>
-      <clipPath id="cardivore-sockets">
+      <clipPath id="steel-sockets">
         <path d={sockets} />
       </clipPath>
     </defs>
@@ -130,7 +94,7 @@
     <!-- Carved socket geometry matching .etched-well: bottom bevel lip, #09090b top shadow, #141417 recess floor. -->
     <path d={sockets} transform="translate(0 1)" fill="rgba(255, 255, 255, 0.1)" />
     <path d={sockets} fill="#09090b" />
-    <path d={sockets} transform="translate(0 1.2)" clip-path="url(#cardivore-sockets)" fill="#141417" />
+    <path d={sockets} transform="translate(0 1.2)" clip-path="url(#steel-sockets)" fill="#141417" />
 
     <!-- Seated white-grey LED bulbs illuminate when the prompt box is focused. -->
     <path class="leds" d={leds} fill="#f4f4f5" />
@@ -145,7 +109,7 @@
     user-select: none;
   }
 
-  /* 590x70 crisp vector wordmark; scales down cleanly only when the window is narrower. */
+  /* 330x70 crisp vector wordmark; scales down cleanly only when the window is narrower. */
   .wordmark {
     display: block;
     max-width: 100%;

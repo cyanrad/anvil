@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ProviderUsage } from '../bindings/cardivore/internal/agent/models.js';
+  import type { ProviderUsage } from '../bindings/steel/internal/agent/models.js';
   import { providerMeta } from './agentMeta.js';
   import { formatResetCountdown, formatUsagePct, ringDash } from './usageMeta.js';
 

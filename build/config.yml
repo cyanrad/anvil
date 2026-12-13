@@ -1,9 +1,9 @@
 version: '3'
 
 info:
-  productName: "Cardivore"
-  productIdentifier: "com.cardivore.app"
-  description: "Cardivore project harness"
+  productName: "Steel"
+  productIdentifier: "com.steel.app"
+  description: "Steel project harness"
   version: "0.1.0"
 
 dev_mode:

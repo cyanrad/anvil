@@ -1,4 +1,4 @@
-import type { Ticket, TicketStatus } from '../bindings/cardivore/internal/store/models.js';
+import type { Ticket, TicketStatus } from '../bindings/steel/internal/store/models.js';
 
 const URGENCY_RANK: Record<string, number> = {
   asap: 3,

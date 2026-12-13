@@ -1,7 +1,7 @@
 version: '3'
 
 vars:
-  APP_NAME: "cardivore"
+  APP_NAME: "steel"
   BIN_DIR: "build/bin"
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
 

@@ -1,4 +1,4 @@
-import { ProjectStatus } from '../bindings/cardivore/internal/store/models.js';
+import { ProjectStatus } from '../bindings/steel/internal/store/models.js';
 
 export interface ProjectStatusMeta {
   value: ProjectStatus;

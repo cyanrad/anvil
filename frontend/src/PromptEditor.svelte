@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Ticket } from '../bindings/cardivore/internal/store/models.js';
+  import type { Ticket } from '../bindings/steel/internal/store/models.js';
   import { STATUS_COLUMNS } from './taskMeta.js';
   import { findMentionTrigger, mentionCandidates } from './ticketMentions.js';
   import { CHIP_CLASS, isChipNode, serializePrompt } from './promptSerialize.js';

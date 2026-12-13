@@ -4,10 +4,10 @@
     EffortLevel,
     ProviderExtensions,
     ProviderOption,
-  } from '../bindings/cardivore/internal/agent/models.js';
-  import { GetProviderExtensions } from '../bindings/cardivore/internal/agent/runner.js';
-  import type { ModelConfig } from '../bindings/cardivore/internal/store/models.js';
-  import { SaveModelConfig } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/agent/models.js';
+  import { GetProviderExtensions } from '../bindings/steel/internal/agent/runner.js';
+  import type { ModelConfig } from '../bindings/steel/internal/store/models.js';
+  import { SaveModelConfig } from '../bindings/steel/internal/store/store.js';
   import AgentSelector from './AgentSelector.svelte';
   import { providerMeta } from './agentMeta.js';
   import {

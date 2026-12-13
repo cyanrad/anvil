@@ -4,8 +4,8 @@
     DeleteProjectPage,
     ListProjectPages,
     UpsertProjectPage,
-  } from '../bindings/cardivore/internal/store/store.js';
-  import type { Project, ProjectPage } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/store.js';
+  import type { Project, ProjectPage } from '../bindings/steel/internal/store/models.js';
   import { findPageByWikiTarget, quickSwitchPages } from './wikiLinks.js';
   import {
     canGoBack,
@@ -77,7 +77,7 @@
     return !findPageByWikiTarget(pages, q);
   });
 
-  const recentStorageKey = (pid: string): string => `cardivore.kb.recent.${pid}`;
+  const recentStorageKey = (pid: string): string => `steel.kb.recent.${pid}`;
 
   const loadRecentVisits = (pid: string): string[] => {
     try {

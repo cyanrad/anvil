@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 func postMCP(t *testing.T, endpoint string, headers map[string]string, payload any) (*http.Response, []byte) {
@@ -69,7 +69,7 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 	defer st.Close()
 
 	projDir := t.TempDir()
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: projDir})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: projDir})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read claude settings: %v", err)
 	}
-	if !strings.Contains(string(rawClaudeSettings), `"PreToolUse"`) || !strings.Contains(string(rawClaudeSettings), "cardivore-hook.mjs") {
+	if !strings.Contains(string(rawClaudeSettings), `"PreToolUse"`) || !strings.Contains(string(rawClaudeSettings), "steel-hook.mjs") {
 		t.Fatalf("unexpected claude settings contents:\n%s", string(rawClaudeSettings))
 	}
 	claudeCleanup()
@@ -521,7 +521,7 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing cursor hooks/hooks.json: %v", err)
 	}
-	if !strings.Contains(string(rawCursorHooks), `"preToolUse"`) || !strings.Contains(string(rawCursorHooks), "cardivore-hook.mjs") {
+	if !strings.Contains(string(rawCursorHooks), `"preToolUse"`) || !strings.Contains(string(rawCursorHooks), "steel-hook.mjs") {
 		t.Fatalf("unexpected cursor hooks.json:\n%s", string(rawCursorHooks))
 	}
 	rawCursorMCP, err := os.ReadFile(filepath.Join(pluginDir, ".mcp.json"))
@@ -536,7 +536,7 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 		t.Fatalf("expected cursor run plugin root dir to be removed on cleanup")
 	}
 
-	// Gemini / agy: preserves existing user MCP servers & hooks and cleans up cardivore when last run ends
+	// Gemini / agy: preserves existing user MCP servers & hooks and cleans up steel when last run ends
 	agyTmp := t.TempDir()
 	fakeAgyCfg := filepath.Join(agyTmp, "mcp_config.json")
 	fakeAgyHooks := filepath.Join(agyTmp, "hooks.json")
@@ -572,42 +572,42 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 	if _, ok := servers["user_server"]; !ok {
 		t.Fatalf("expected user_server to be preserved in agy mcp_config.json")
 	}
-	if _, ok := servers["cardivore"]; !ok {
-		t.Fatalf("expected cardivore server to be registered in agy mcp_config.json")
+	if _, ok := servers["steel"]; !ok {
+		t.Fatalf("expected steel server to be registered in agy mcp_config.json")
 	}
 	hooksStart := readJSONObject(fakeAgyHooks)
-	if _, ok := hooksStart[agyCardivoreHookName]; !ok {
-		t.Fatalf("expected %s hook to be registered in agy hooks.json", agyCardivoreHookName)
+	if _, ok := hooksStart[agySteelHookName]; !ok {
+		t.Fatalf("expected %s hook to be registered in agy hooks.json", agySteelHookName)
 	}
 	if _, ok := hooksStart["user-hook"]; !ok {
 		t.Fatalf("expected user-hook to be preserved in agy hooks.json")
 	}
 
-	// Ending run 1 while run 2 is still active must keep cardivore registered.
+	// Ending run 1 while run 2 is still active must keep steel registered.
 	cleanup1()
 	midCfg := readJSONObject(fakeAgyCfg)
 	midServers, _ := midCfg["mcpServers"].(map[string]any)
-	if _, ok := midServers["cardivore"]; !ok {
-		t.Fatalf("expected cardivore server to remain while run-g2 is active")
+	if _, ok := midServers["steel"]; !ok {
+		t.Fatalf("expected steel server to remain while run-g2 is active")
 	}
 	midHooks := readJSONObject(fakeAgyHooks)
-	if _, ok := midHooks[agyCardivoreHookName]; !ok {
-		t.Fatalf("expected %s hook to remain while run-g2 is active", agyCardivoreHookName)
+	if _, ok := midHooks[agySteelHookName]; !ok {
+		t.Fatalf("expected %s hook to remain while run-g2 is active", agySteelHookName)
 	}
 
-	// Ending run 2 removes cardivore while keeping user_server and user-hook intact.
+	// Ending run 2 removes steel while keeping user_server and user-hook intact.
 	cleanup2()
 	endCfg := readJSONObject(fakeAgyCfg)
 	endServers, _ := endCfg["mcpServers"].(map[string]any)
-	if _, ok := endServers["cardivore"]; ok {
-		t.Fatalf("expected cardivore server to be removed after last gemini run finishes")
+	if _, ok := endServers["steel"]; ok {
+		t.Fatalf("expected steel server to be removed after last gemini run finishes")
 	}
 	if _, ok := endServers["user_server"]; !ok {
 		t.Fatalf("expected user_server to remain intact after cleanup")
 	}
 	endHooks := readJSONObject(fakeAgyHooks)
-	if _, ok := endHooks[agyCardivoreHookName]; ok {
-		t.Fatalf("expected %s hook to be removed after last gemini run finishes", agyCardivoreHookName)
+	if _, ok := endHooks[agySteelHookName]; ok {
+		t.Fatalf("expected %s hook to be removed after last gemini run finishes", agySteelHookName)
 	}
 	if _, ok := endHooks["user-hook"]; !ok {
 		t.Fatalf("expected user-hook to remain intact after cleanup")
@@ -616,21 +616,21 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 
 func TestParseCursorMCPToolCallLine(t *testing.T) {
 	for _, providerID := range []string{
-		"cardivore",
-		"plugin-cardivore-cardivore",
-		"plugin-cursor-ee6a5b3b38b58e21-cardivore",
+		"steel",
+		"plugin-steel-steel",
+		"plugin-cursor-ee6a5b3b38b58e21-steel",
 	} {
 		startedLine := fmt.Sprintf(`{"type":"tool_call","subtype":"started","session_id":"s1","call_id":"c1","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":%q,"toolName":"update_ticket","args":{"ticket_id":"t-1","status":"in_progress"}}}}}`, providerID)
 		ev, ok := parseCursorStreamLine("run-1", startedLine)
 		if !ok {
 			t.Fatalf("expected cursor mcpToolCall start to parse for %q", providerID)
 		}
-		if ev.Kind != "tool_start" || ev.ToolName != "cardivore:update_ticket" || ev.ToolSummary != "in_progress" {
+		if ev.Kind != "tool_start" || ev.ToolName != "steel:update_ticket" || ev.ToolSummary != "in_progress" {
 			t.Fatalf("unexpected start event for %q: %+v", providerID, ev)
 		}
 	}
 
-	// Non-cardivore plugin MCP identifiers also collapse repeated plugin-<name>-<name>.
+	// Non-steel plugin MCP identifiers also collapse repeated plugin-<name>-<name>.
 	otherLine := `{"type":"tool_call","subtype":"started","session_id":"s1","call_id":"c2","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":"plugin-huggingface-skills-huggingface-skills","toolName":"mcp_auth","args":{}}}}}`
 	ev, ok := parseCursorStreamLine("run-1", otherLine)
 	if !ok || ev.ToolName != "huggingface-skills:mcp_auth" {
@@ -638,18 +638,18 @@ func TestParseCursorMCPToolCallLine(t *testing.T) {
 	}
 
 	// Claude mcp__<server>__<tool> normalizes to <server>:<tool>.
-	claudeLine := `{"type":"assistant","session_id":"c-1","message":{"content":[{"type":"tool_use","id":"tu-1","name":"mcp__cardivore__update_ticket","input":{"status":"in_progress"}}]}}`
+	claudeLine := `{"type":"assistant","session_id":"c-1","message":{"content":[{"type":"tool_use","id":"tu-1","name":"mcp__steel__update_ticket","input":{"status":"in_progress"}}]}}`
 	claudeEvents := parseClaudeStreamLines("run-1", claudeLine)
-	if len(claudeEvents) != 1 || claudeEvents[0].ToolName != "cardivore:update_ticket" {
-		t.Fatalf("expected claude mcp tool to normalize to cardivore:update_ticket, got %+v", claudeEvents)
+	if len(claudeEvents) != 1 || claudeEvents[0].ToolName != "steel:update_ticket" {
+		t.Fatalf("expected claude mcp tool to normalize to steel:update_ticket, got %+v", claudeEvents)
 	}
 
-	completedLine := `{"type":"tool_call","subtype":"completed","session_id":"s1","call_id":"c1","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":"plugin-cardivore-cardivore","toolName":"update_ticket","args":{"ticket_id":"t-1","status":"in_progress"}},"result":{"success":{"content":[{"text":{"text":"{\"status\":\"in_progress\"}"}}]}}}}}`
+	completedLine := `{"type":"tool_call","subtype":"completed","session_id":"s1","call_id":"c1","tool_call":{"mcpToolCall":{"args":{"providerIdentifier":"plugin-steel-steel","toolName":"update_ticket","args":{"ticket_id":"t-1","status":"in_progress"}},"result":{"success":{"content":[{"text":{"text":"{\"status\":\"in_progress\"}"}}]}}}}}`
 	ev, ok = parseCursorStreamLine("run-1", completedLine)
 	if !ok {
 		t.Fatalf("expected cursor mcpToolCall completion to parse")
 	}
-	if ev.Kind != "tool_done" || ev.ToolName != "cardivore:update_ticket" || !strings.Contains(ev.ToolOutput, `"in_progress"`) {
+	if ev.Kind != "tool_done" || ev.ToolName != "steel:update_ticket" || !strings.Contains(ev.ToolOutput, `"in_progress"`) {
 		t.Fatalf("unexpected completed event: %+v", ev)
 	}
 }

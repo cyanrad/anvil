@@ -101,8 +101,8 @@ const humanizeIdentifier = (raw: string): string =>
 /**
  * Normalizes noisy provider-prefixed MCP tool names (including legacy persisted messages)
  * into clean human-readable `<Server> • <Tool Name>` labels:
- * - `cardivore:get_project_page` -> `Cardivore • Get Project Page`
- * - `plugin-cursor-<hex>-cardivore:update_ticket` -> `Cardivore • Update Ticket`
+ * - `steel:get_project_page` -> `Steel • Get Project Page`
+ * - `plugin-cursor-<hex>-steel:update_ticket` -> `Steel • Update Ticket`
  * - `plugin-<name>-<name>:<tool>` -> `<Name> • <Tool>`
  * - `mcp__<server>__<tool>` -> `<Server> • <Tool>`
  */
@@ -122,8 +122,8 @@ export const formatDisplayToolName = (rawName: string | undefined): string => {
     let provider = trimmed.slice(0, colonIdx).trim();
     const tool = trimmed.slice(colonIdx + 1).trim();
     const lowerProvider = provider.toLowerCase();
-    if (lowerProvider.startsWith('plugin-') && lowerProvider.endsWith('-cardivore')) {
-      provider = 'cardivore';
+    if (lowerProvider.startsWith('plugin-') && lowerProvider.endsWith('-steel')) {
+      provider = 'steel';
     } else if (lowerProvider.startsWith('plugin-')) {
       const rest = provider.slice('plugin-'.length);
       if (rest.length > 1 && rest.length % 2 === 1) {

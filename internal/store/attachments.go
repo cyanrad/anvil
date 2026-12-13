@@ -14,7 +14,7 @@ func (s *Store) ChatAttachmentsDir(projectID string) string {
 	return filepath.Join(s.DataDir(), "chat-attachments", projectID)
 }
 
-// SaveChatAttachment decodes a base64 image payload, stores it under ~/.cardivore/chat-attachments/<projectId>/,
+// SaveChatAttachment decodes a base64 image payload, stores it under ~/.steel/chat-attachments/<projectId>/,
 // and returns a ChatAttachment record ready to attach to a prompt and render in the UI.
 func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (ChatAttachment, error) {
 	if err := s.ensureProjectExists(projectID); err != nil {

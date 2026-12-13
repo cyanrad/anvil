@@ -6,11 +6,11 @@
     ListProjectChats,
     RenameChat,
     SetChatPinned,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import type {
     ChatSummary,
     ProjectChatGroup,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import {
     loadCollapsedProjects,
     saveCollapsedProjects,

@@ -4,12 +4,12 @@
     GetProjectPageRevision,
     ListProjectPageRevisions,
     RestoreProjectPageRevision,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import type {
     ProjectPage,
     ProjectPageRevision,
     ProjectPageRevisionSummary,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import { computeUnifiedDiff, type DiffRow } from './docDiff.js';
 
   let {

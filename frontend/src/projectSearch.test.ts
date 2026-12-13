@@ -1,5 +1,5 @@
 import { searchProjects } from './projectSearch.ts';
-import type { Project } from '../bindings/cardivore/internal/store/models.js';
+import type { Project } from '../bindings/steel/internal/store/models.js';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {
   const a = JSON.stringify(actual);
@@ -20,7 +20,7 @@ const mk = (id: string, name: string, folder = `C:\\work\\${id}`): Project => ({
 });
 
 const list = [
-  mk('1', 'Cardivore'),
+  mk('1', 'Steel'),
   mk('2', 'drizzle data project'),
   mk('3', 'billing service'),
   mk('4', 'design system'),
@@ -40,7 +40,7 @@ eq(searchProjects(list, 'izz data').map((p) => p.id), ['2'], 'multi-token');
 eq(searchProjects(list, 'drzdp').map((p) => p.id), ['2'], 'subsequence');
 
 // Prefix match beats distant subsequence.
-eq(searchProjects(list, 'card')[0]?.id, '1', 'prefix priority');
+eq(searchProjects(list, 'ste')[0]?.id, '1', 'prefix priority');
 
 // Non-matching query returns empty list.
 eq(searchProjects(list, 'zzzzz'), [], 'no match');

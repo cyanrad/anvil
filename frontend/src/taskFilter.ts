@@ -2,7 +2,7 @@ import type {
   Ticket,
   TicketImportance,
   TicketUrgency,
-} from '../bindings/cardivore/internal/store/models.js';
+} from '../bindings/steel/internal/store/models.js';
 
 export type DateFilterPreset = 'any' | 'today' | '24h' | '7d' | '30d' | 'custom';
 
@@ -21,7 +21,7 @@ export interface TaskFilterState {
   updated: DateFilter;
 }
 
-export const TASK_FILTER_STORAGE_KEY = 'cardivore:tasks:filter:v1';
+export const TASK_FILTER_STORAGE_KEY = 'steel:tasks:filter:v1';
 
 const VALID_IMPORTANCES = new Set<string>(['valuable', 'important', 'crucial']);
 const VALID_URGENCIES = new Set<string>(['later', 'this_week', 'today', 'asap']);

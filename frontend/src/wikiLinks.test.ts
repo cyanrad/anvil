@@ -111,7 +111,7 @@ eq(
 // quickSwitchPages
 {
   const all = [
-    { id: '1', slug: 'cardivore', title: 'Cardivore' },
+    { id: '1', slug: 'steel', title: 'Steel' },
     { id: '2', slug: 'architecture', title: 'Architecture' },
     { id: '3', slug: 'auth-flow', title: 'Auth Flow' },
     { id: '4', slug: 'database', title: 'Database' },
@@ -128,7 +128,7 @@ eq(
 
   // Typing searches titles globally regardless of recent history.
   eq(
-    quickSwitchPages(all, ['6'], 'card').map((p) => p.id),
+    quickSwitchPages(all, ['6'], 'ste').map((p) => p.id),
     ['1'],
     'prefix title match finds non-recent page',
   );

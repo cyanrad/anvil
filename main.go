@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"strings"
 
-	"cardivore/internal/agent"
-	"cardivore/internal/appdir"
-	"cardivore/internal/git"
-	"cardivore/internal/store"
+	"steel/internal/agent"
+	"steel/internal/appdir"
+	"steel/internal/git"
+	"steel/internal/store"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -20,7 +20,7 @@ var assets embed.FS
 func main() {
 	paths, err := appdir.Init()
 	if err != nil {
-		log.Fatalf("initialize cardivore home: %v", err)
+		log.Fatalf("initialize steel home: %v", err)
 	}
 
 	st, err := store.Open(paths.DBPath)
@@ -34,8 +34,8 @@ func main() {
 	gitSvc := git.NewService(st)
 
 	app := application.New(application.Options{
-		Name:        "cardivore",
-		Description: "Cardivore project harness",
+		Name:        "steel",
+		Description: "Steel project harness",
 		Services: []application.Service{
 			application.NewService(st),
 			application.NewService(runner),
@@ -82,7 +82,7 @@ func main() {
 	})
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "Cardivore",
+		Title:     "Steel",
 		Width:     1000,
 		Height:    618,
 		Frameless: true, // Custom titlebar is rendered in Titlebar.svelte; keeps native shadow and resize borders.

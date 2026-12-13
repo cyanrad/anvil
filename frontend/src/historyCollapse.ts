@@ -1,5 +1,5 @@
 // Persists which projects are collapsed in the chat history drawer, across app restarts.
-export const HISTORY_COLLAPSE_STORAGE_KEY = 'cardivore:history:collapsed:v1';
+export const HISTORY_COLLAPSE_STORAGE_KEY = 'steel:history:collapsed:v1';
 
 export type CollapsedProjects = ReadonlySet<string>;
 

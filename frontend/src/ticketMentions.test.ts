@@ -1,5 +1,5 @@
 import { findMentionTrigger, mentionCandidates } from './ticketMentions.ts';
-import type { Ticket } from '../bindings/cardivore/internal/store/models.js';
+import type { Ticket } from '../bindings/steel/internal/store/models.js';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {
   const a = JSON.stringify(actual);

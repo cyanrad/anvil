@@ -60,7 +60,7 @@ func (s *Store) writeConfigFile(cfg ModelConfig) error {
 	return os.Rename(tmp, path)
 }
 
-// GetModelConfig returns the persisted default model configuration, reading ~/.cardivore/config.json
+// GetModelConfig returns the persisted default model configuration, reading ~/.steel/config.json
 // when present and falling back to SQLite app_settings.
 func (s *Store) GetModelConfig() (ModelConfig, error) {
 	if path := s.configFilePath(); path != "" {
@@ -93,7 +93,7 @@ func (s *Store) GetModelConfig() (ModelConfig, error) {
 }
 
 // SaveModelConfig persists the overall default provider/model/effort and per-provider default models/efforts
-// to both SQLite app_settings and ~/.cardivore/config.json.
+// to both SQLite app_settings and ~/.steel/config.json.
 func (s *Store) SaveModelConfig(cfg ModelConfig) (ModelConfig, error) {
 	clean := sanitizeModelConfig(cfg)
 

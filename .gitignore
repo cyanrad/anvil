@@ -44,7 +44,7 @@ credentials.json
 .netrc
 
 # Local databases & runtime data
-.cardivore/
+.steel/
 *.db
 *.db-wal
 *.db-shm

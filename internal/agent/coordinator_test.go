@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 func TestCoordinatorHardFileLockBlocksSiblingAndReleasesOnFinish(t *testing.T) {
@@ -24,7 +24,7 @@ func TestCoordinatorHardFileLockBlocksSiblingAndReleasesOnFinish(t *testing.T) {
 	defer st.Close()
 
 	projDir := t.TempDir()
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: projDir})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: projDir})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestMCPMultiThreadAndFileContextTools(t *testing.T) {
 	defer st.Close()
 
 	projDir := t.TempDir()
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: projDir})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: projDir})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestHookScriptEndToEndAllProviders(t *testing.T) {
 	defer st.Close()
 
 	projDir := t.TempDir()
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: projDir})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: projDir})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
@@ -386,10 +386,10 @@ func TestHookScriptEndToEndAllProviders(t *testing.T) {
 		cmd := exec.Command(nodeBin, scriptPath, phase, provider)
 		cmd.Stdin = strings.NewReader(stdinJSON)
 		cmd.Env = append(os.Environ(),
-			"CARDIVORE_API_URL="+baseURL,
-			"CARDIVORE_PROJECT_ID="+proj.ID,
-			"CARDIVORE_RUN_ID="+runID,
-			"CARDIVORE_CHAT_ID="+chatID,
+			"STEEL_API_URL="+baseURL,
+			"STEEL_PROJECT_ID="+proj.ID,
+			"STEEL_RUN_ID="+runID,
+			"STEEL_CHAT_ID="+chatID,
 		)
 		var out, errBuf bytes.Buffer
 		cmd.Stdout = &out
@@ -539,7 +539,7 @@ func TestGetThreadContextRendersActiveCheckpointAsStreaming(t *testing.T) {
 	}
 	defer st.Close()
 
-	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Cardivore", Folder: t.TempDir()})
+	proj, err := st.CreateProject(store.CreateProjectInput{Name: "Steel", Folder: t.TempDir()})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}

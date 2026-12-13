@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 // StreamEventName is the Wails event channel used to stream real-time agent output to the UI.
@@ -502,17 +502,17 @@ func (r *Runner) StartProjectPrompt(
 	cmd.Dir = effectiveWorkDir
 	env := os.Environ()
 	if dataDir := r.store.DataDir(); dataDir != "" {
-		env = append(env, "CARDIVORE_HOME="+dataDir)
+		env = append(env, "STEEL_HOME="+dataDir)
 	}
-	env = append(env, "CARDIVORE_WORKDIR="+effectiveWorkDir)
+	env = append(env, "STEEL_WORKDIR="+effectiveWorkDir)
 	if bridgeURL != "" {
 		env = append(
 			env,
-			"CARDIVORE_API_URL="+bridgeURL,
-			"CARDIVORE_MCP_URL="+buildMCPEndpointURL(bridgeURL, project.ID, runID, activeChatID),
-			"CARDIVORE_PROJECT_ID="+project.ID,
-			"CARDIVORE_RUN_ID="+runID,
-			"CARDIVORE_CHAT_ID="+activeChatID,
+			"STEEL_API_URL="+bridgeURL,
+			"STEEL_MCP_URL="+buildMCPEndpointURL(bridgeURL, project.ID, runID, activeChatID),
+			"STEEL_PROJECT_ID="+project.ID,
+			"STEEL_RUN_ID="+runID,
+			"STEEL_CHAT_ID="+activeChatID,
 		)
 	}
 	cmd.Env = env
@@ -1046,7 +1046,7 @@ func cursorToolName(key string) string {
 }
 
 // normalizeMCPProviderName strips Cursor's generated "plugin-<dir>-<server>" wrapper
-// (e.g. "plugin-cursor-ee6a5b3b-cardivore" or "plugin-cardivore-cardivore" -> "cardivore").
+// (e.g. "plugin-cursor-ee6a5b3b-steel" or "plugin-steel-steel" -> "steel").
 func normalizeMCPProviderName(provider string) string {
 	p := strings.TrimSpace(provider)
 	if p == "" {
@@ -1199,7 +1199,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 					ev.ToolName = fn.Name
 					var args map[string]any
 					_ = json.Unmarshal([]byte(fn.Arguments), &args)
-					if isCardivoreAskUserToolName(fn.Name) {
+					if isSteelAskUserToolName(fn.Name) {
 						return StreamEvent{}, false, true
 					}
 					if isChecklistToolName(fn.Name) {
@@ -1251,7 +1251,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 				default:
 					ev.ToolName = "mcp"
 				}
-				if isCardivoreAskUserToolName(ev.ToolName) {
+				if isSteelAskUserToolName(ev.ToolName) {
 					return StreamEvent{}, false, true
 				}
 				if nestedArgs, ok := payload.Args["args"].(map[string]any); ok {
@@ -1263,7 +1263,7 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 				break
 			}
 			toolName := cursorToolName(key)
-			if isCardivoreAskUserToolName(toolName) {
+			if isSteelAskUserToolName(toolName) {
 				return StreamEvent{}, false, true
 			}
 			if isChecklistToolName(key) || isChecklistToolName(toolName) {
@@ -1437,7 +1437,7 @@ func parseClaudeStreamLinesWithStatus(runID, line string) ([]StreamEvent, bool) 
 		var out []StreamEvent
 		for _, block := range env.Message.Content {
 			if block.Type == "tool_use" {
-				if isCardivoreAskUserToolName(block.Name) {
+				if isSteelAskUserToolName(block.Name) {
 					continue
 				}
 				if isChecklistToolName(block.Name) {
@@ -1604,7 +1604,7 @@ func parseStreamLineWithStatus(runID, line string) (StreamEvent, bool, bool) {
 				summary = summarizeToolParams(params)
 				output = strings.TrimSpace(su.ToolInfo.Output)
 			}
-			if isCardivoreAskUserToolName(name) {
+			if isSteelAskUserToolName(name) {
 				return StreamEvent{}, false, true
 			}
 			if isChecklistToolName(name) {

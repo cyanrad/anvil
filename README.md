@@ -1,23 +1,24 @@
-# Cardivore
-This will be an agentic coding harness with focus on long running projects where quality matters.
+# Steel
 
+An agentic coding harness built for long-running projects where quality matters.
+
+![Steel](docs/screenshot.png)
+
+## Highlights
+
+- **Multi-provider agents** — Run Claude, Cursor, and Gemini side by side with seamless context handoffs.
+- **Safe parallel threads** — Hard per-file write locks and shared decision history prevent concurrent agents from colliding.
+- **Projects, tasks & docs** — Kanban tickets, Obsidian-style `[[wiki-linked]]` knowledge pages, and approval gates built in.
+- **Git & GitHub workflow** — Manage branches, worktrees, diffs, PRs, and issues directly inside the app.
 
 ## Running
 
-1. Navigate to your project directory in the terminal.
+Requires [Go](https://go.dev/), [Node.js](https://nodejs.org/), and [Wails v3](https://v3.wails.io/).
 
-2. To run your application in development mode, use the following command:
+```bash
+# Development mode (hot reload)
+wails3 dev
 
-   ```
-   wails3 dev
-   ```
-
-   This will start your application and enable hot-reloading for both frontend and backend changes.
-
-3. To build your application for production, use:
-
-   ```
-   wails3 build
-   ```
-
-   This will create a production-ready executable in the `build` directory.
+# Production build (outputs to build/release/steel.exe)
+wails3 build
+```

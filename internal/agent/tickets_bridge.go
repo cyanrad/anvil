@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 // startTicketBridge starts a loopback-only HTTP server so CLI agents can CRUD tickets
@@ -35,12 +35,12 @@ func (r *Runner) startTicketBridge() (string, error) {
 }
 
 func (r *Runner) handleTicketsRoot(w http.ResponseWriter, req *http.Request) {
-	projectID := strings.TrimSpace(req.Header.Get("X-Cardivore-Project"))
+	projectID := strings.TrimSpace(req.Header.Get("X-Steel-Project"))
 	if projectID == "" {
 		projectID = strings.TrimSpace(req.URL.Query().Get("projectId"))
 	}
 	if projectID == "" {
-		writeJSONError(w, http.StatusBadRequest, "missing X-Cardivore-Project header")
+		writeJSONError(w, http.StatusBadRequest, "missing X-Steel-Project header")
 		return
 	}
 
@@ -76,8 +76,8 @@ func (r *Runner) handleTicketsRoot(w http.ResponseWriter, req *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		runID := strings.TrimSpace(req.Header.Get("X-Cardivore-Run"))
-		chatID := strings.TrimSpace(req.Header.Get("X-Cardivore-Chat"))
+		runID := strings.TrimSpace(req.Header.Get("X-Steel-Run"))
+		chatID := strings.TrimSpace(req.Header.Get("X-Steel-Chat"))
 		if chatID == "" && runID != "" {
 			chatID = r.chatIDForRun(runID)
 		}
@@ -100,8 +100,8 @@ func (r *Runner) handleTicketByID(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	runID := strings.TrimSpace(req.Header.Get("X-Cardivore-Run"))
-	chatID := strings.TrimSpace(req.Header.Get("X-Cardivore-Chat"))
+	runID := strings.TrimSpace(req.Header.Get("X-Steel-Run"))
+	chatID := strings.TrimSpace(req.Header.Get("X-Steel-Chat"))
 	if chatID == "" && runID != "" {
 		chatID = r.chatIDForRun(runID)
 	}
@@ -315,7 +315,7 @@ func buildTicketPromptPrefix(st *store.Store, projectID string, ticketIDs []stri
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("[Cardivore Harness Context]\n")
+	b.WriteString("[Steel Harness Context]\n")
 	if strings.TrimSpace(projectID) != "" {
 		b.WriteString(fmt.Sprintf("Active Project ID: %s\n", projectID))
 	}
@@ -366,17 +366,17 @@ func buildTicketPromptPrefix(st *store.Store, projectID string, ticketIDs []stri
 				b.WriteString(fmt.Sprintf("Project Knowledge Pages: %s\n", strings.Join(titles, ", ")))
 			}
 		}
-		b.WriteString("Cardivore MCP Tools (server: cardivore — use these native MCP tool calls instead of shell/API calls):\n")
+		b.WriteString("Steel MCP Tools (server: steel — use these native MCP tool calls instead of shell/API calls):\n")
 		b.WriteString("- Projects: list_projects, get_project, create_project, update_project\n")
 		b.WriteString("- Knowledge Base Pages: list_project_pages, get_project_page, upsert_project_page, append_project_page, search_project_pages, delete_project_page\n")
 		b.WriteString("- Tickets: list_tickets, get_ticket, create_ticket, update_ticket, delete_ticket\n")
 		b.WriteString("- Multi-Thread & File Context: list_active_threads, get_thread_context, get_file_context, write_file_context, release_file_lock\n")
-		b.WriteString("- Interactive Questions: ask_user — whenever you need structured answers, clarifications, or multiple-choice decisions from the user, call ask_user (this renders an interactive question card in the Cardivore chat UI and waits for the user's response; prefer ask_user over CLI-native question tools).\n")
+		b.WriteString("- Interactive Questions: ask_user — whenever you need structured answers, clarifications, or multiple-choice decisions from the user, call ask_user (this renders an interactive question card in the Steel chat UI and waits for the user's response; prefer ask_user over CLI-native question tools).\n")
 		b.WriteString("- File Context & Multi-Thread Rule: File writes and mutating shell commands are enforced by hard per-file write locks across concurrent threads. ALWAYS use native file edit tools (Edit/Write/StrReplace) to modify repository files — NEVER use shell commands like sed -i, perl -i, python, or redirection to edit repo files, as that bypasses per-file write locks. Before modifying a shared or unfamiliar file, call get_file_context (returns the last 5 one-line decisions; pass offset/limit only if you need older history). After making a meaningful decision or behavioral change in a file (NOT every tiny edit), record one concise 1-line decision via write_file_context. Use list_active_threads / get_thread_context to inspect sibling threads and release_file_lock if you finish with a shared file early.\n")
 		b.WriteString("- Ticket Rules: When you start working on a ticket (if it is not already 'in_progress'), immediately move it to 'in_progress' by calling update_ticket with {\"ticket_id\":\"<id>\",\"status\":\"in_progress\"} (no approval required). Only move a ticket to 'done' when 100% sure the task is complete. Only move to 'cancelled' or call delete_ticket when the user directly asks. Moving to 'done', 'cancelled', or calling delete_ticket queues a non-blocking approval prompt for the user in chat.\n")
 		b.WriteString("- Knowledge Base Rule: The project's main page acts as CONTEXT.md and is provided below on every thread; follow relevant [[Page Title]] links with get_project_page or search_project_pages when needed. Whenever you discover or learn something new and durable about the project (architecture, conventions, pitfalls, key workflows, decisions, or setup details), you MUST create or update the relevant project knowledge page using upsert_project_page or append_project_page, linking related pages from the main page with Obsidian [[Page Title]] syntax.\n")
 	}
-	b.WriteString("[/Cardivore Harness Context]\n\n")
+	b.WriteString("[/Steel Harness Context]\n\n")
 	return b.String()
 }
 

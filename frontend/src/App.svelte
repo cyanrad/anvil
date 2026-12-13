@@ -1,20 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Dialogs, Events } from '@wailsio/runtime';
-  import { ListProviders, ResolveApproval } from '../bindings/cardivore/internal/agent/runner.js';
-  import type { ProviderOption } from '../bindings/cardivore/internal/agent/models.js';
+  import { ListProviders, ResolveApproval } from '../bindings/steel/internal/agent/runner.js';
+  import type { ProviderOption } from '../bindings/steel/internal/agent/models.js';
   import {
     GetChat,
     GetModelConfig,
     ListAllPendingApprovals,
     ListProjects,
-  } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/store/store.js';
   import {
     ProjectStatus,
     type ModelConfig,
     type Project,
     type Ticket,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import type { AgentStreamEvent } from './agentMeta.js';
   import Titlebar, { type AppView } from './Titlebar.svelte';
   import Home from './Home.svelte';

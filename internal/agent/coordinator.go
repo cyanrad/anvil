@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"cardivore/internal/store"
+	"steel/internal/store"
 )
 
 const (
@@ -441,7 +441,7 @@ func (c *threadCoordinator) HandlePreTool(ctx context.Context, req hookRequest, 
 		if isInPlaceShellFileEdit(cmdStr) && c.hasActiveSiblingInScope(scope, req.RunID) {
 			return hookResponse{
 				Decision: "deny",
-				Reason:   "Do not edit source files via in-place shell commands (sed -i / perl -i) while sibling threads share this workspace — use your native Edit/Write/StrReplace file tool so Cardivore's per-file write locks and recent-touch tracking stay enforced.",
+				Reason:   "Do not edit source files via in-place shell commands (sed -i / perl -i) while sibling threads share this workspace — use your native Edit/Write/StrReplace file tool so Steel's per-file write locks and recent-touch tracking stay enforced.",
 			}
 		}
 		mode := classifyShellCommand(cmdStr)
@@ -613,7 +613,7 @@ func (c *threadCoordinator) acquireFileLeases(ctx context.Context, projectID, sc
 		case <-ctx.Done():
 			return hookResponse{
 				Decision: "deny",
-				Reason:   "Tool call cancelled while waiting for Cardivore file lock.",
+				Reason:   "Tool call cancelled while waiting for Steel file lock.",
 			}
 		case <-deadline.C:
 			if shellBlocker != nil {
@@ -692,7 +692,7 @@ func (c *threadCoordinator) acquireShellBarrier(ctx context.Context, scope, runI
 		case <-ctx.Done():
 			return hookResponse{
 				Decision: "deny",
-				Reason:   "Shell command cancelled while waiting for Cardivore project shell barrier.",
+				Reason:   "Shell command cancelled while waiting for Steel project shell barrier.",
 			}
 		case <-deadline.C:
 			who := blocker.ownerChatID
@@ -744,13 +744,13 @@ func (r *Runner) handleHookPostTool(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runner) enrichHookRequest(req *http.Request, payload hookRequest) hookRequest {
 	if payload.ProjectID == "" {
-		payload.ProjectID = strings.TrimSpace(req.Header.Get("X-Cardivore-Project"))
+		payload.ProjectID = strings.TrimSpace(req.Header.Get("X-Steel-Project"))
 	}
 	if payload.RunID == "" {
-		payload.RunID = strings.TrimSpace(req.Header.Get("X-Cardivore-Run"))
+		payload.RunID = strings.TrimSpace(req.Header.Get("X-Steel-Run"))
 	}
 	if payload.ChatID == "" {
-		payload.ChatID = strings.TrimSpace(req.Header.Get("X-Cardivore-Chat"))
+		payload.ChatID = strings.TrimSpace(req.Header.Get("X-Steel-Chat"))
 	}
 	if payload.ChatID == "" && payload.RunID != "" {
 		payload.ChatID = r.chatIDForRun(payload.RunID)

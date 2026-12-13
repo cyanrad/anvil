@@ -48,7 +48,7 @@
     StashPop,
     StashSave,
     UnstageFiles,
-  } from '../bindings/cardivore/internal/git/service.js';
+  } from '../bindings/steel/internal/git/service.js';
   import type {
     BranchInfo,
     CommitDetail,
@@ -69,14 +69,14 @@
     WorkflowRun,
     WorkingTreeStatus,
     WorktreeInfo,
-  } from '../bindings/cardivore/internal/git/models.js';
-  import { CreateTicket } from '../bindings/cardivore/internal/store/store.js';
+  } from '../bindings/steel/internal/git/models.js';
+  import { CreateTicket } from '../bindings/steel/internal/store/store.js';
   import {
     TicketImportance,
     TicketStatus,
     TicketUrgency,
     type Project,
-  } from '../bindings/cardivore/internal/store/models.js';
+  } from '../bindings/steel/internal/store/models.js';
   import ProjectSelector from './ProjectSelector.svelte';
   import GitBranchSelector from './GitBranchSelector.svelte';
   import GitDiffViewer from './GitDiffViewer.svelte';
@@ -995,7 +995,7 @@
 
   const handleImportIssueAsTicket = async (detail: GitHubIssueDetail): Promise<void> => {
     if (!activeProject || opBusy) return;
-    opBusy = 'Creating Cardivore ticket...';
+    opBusy = 'Creating Steel ticket...';
     try {
       await CreateTicket({
         projectId: activeProject.id,
@@ -1009,7 +1009,7 @@
         context: `Imported from GitHub issue #${detail.issue.number} (${detail.issue.url})`,
       });
       onTicketsChanged?.();
-      notify('ok', `Imported issue #${detail.issue.number} as Cardivore ticket`);
+      notify('ok', `Imported issue #${detail.issue.number} as Steel ticket`);
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -1695,7 +1695,7 @@
               <input
                 type="text"
                 class="metal-input"
-                placeholder="Custom path (optional — defaults to ~/.cardivore/worktrees)"
+                placeholder="Custom path (optional — defaults to ~/.steel/worktrees)"
                 bind:value={wtCustomPath}
                 disabled={creatingWorktree}
               />
@@ -1812,7 +1812,7 @@
           <div class="gh-gate">
             <h3>GitHub Pull Requests</h3>
             {#if !ghStatus?.ghInstalled}
-              <p>Install the GitHub CLI (<code>gh</code>) on your system PATH to view, create, review, and merge pull requests directly inside Cardivore.</p>
+              <p>Install the GitHub CLI (<code>gh</code>) on your system PATH to view, create, review, and merge pull requests directly inside Steel.</p>
             {:else if !ghStatus?.authenticated}
               <p>Sign in with <code>gh auth login</code> in your terminal, then click Refresh.</p>
             {:else}
@@ -2023,7 +2023,7 @@
         {#if !ghStatus?.ghInstalled || !ghStatus?.authenticated || !ghStatus?.hasRemote}
           <div class="gh-gate">
             <h3>GitHub Issues</h3>
-            <p>Connect a GitHub remote and authenticate with <code>gh auth login</code> to browse, create, comment on, and import GitHub issues into Cardivore tickets.</p>
+            <p>Connect a GitHub remote and authenticate with <code>gh auth login</code> to browse, create, comment on, and import GitHub issues into Steel tickets.</p>
           </div>
         {:else}
           <div class="gh-toolbar">
@@ -2148,7 +2148,7 @@
                   </div>
                 </form>
               {:else}
-                <div class="pane-msg">Select an issue to inspect it or import it as a Cardivore ticket.</div>
+                <div class="pane-msg">Select an issue to inspect it or import it as a Steel ticket.</div>
               {/if}
             </main>
           </div>

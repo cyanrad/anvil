@@ -1,4 +1,4 @@
-import type { BranchInfo } from '../bindings/cardivore/internal/git/models.js';
+import type { BranchInfo } from '../bindings/steel/internal/git/models.js';
 import {
   checksStateMeta,
   detectHighlightLang,

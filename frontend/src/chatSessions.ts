@@ -1,5 +1,5 @@
-import type { EffortLevel } from '../bindings/cardivore/internal/agent/models.js';
-import type { Ticket } from '../bindings/cardivore/internal/store/models.js';
+import type { EffortLevel } from '../bindings/steel/internal/agent/models.js';
+import type { Ticket } from '../bindings/steel/internal/store/models.js';
 import type { AgentStreamEvent } from './agentMeta.js';
 import type { ChatApproval, ChatMessage } from './ChatFeed.svelte';
 import { applyTimelineEvent } from './chatTimeline.ts';

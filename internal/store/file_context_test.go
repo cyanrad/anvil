@@ -16,7 +16,7 @@ func TestFileContextWriteAndPaginatedRead(t *testing.T) {
 	defer st.Close()
 
 	projDir := t.TempDir()
-	proj, err := st.CreateProject(CreateProjectInput{Name: "Cardivore", Folder: projDir})
+	proj, err := st.CreateProject(CreateProjectInput{Name: "Steel", Folder: projDir})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
