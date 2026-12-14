@@ -315,18 +315,22 @@
     sync();
   };
 
+  const isAttachableDataFile = (file: File): boolean =>
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|gif|webp|svg|bmp|csv|tsv|xlsx)$/i.test(file.name);
+
   const extractImageFiles = (list: DataTransfer | null): File[] => {
     if (!list) return [];
     const files: File[] = [];
     for (const item of Array.from(list.items ?? [])) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+      if (item.kind === 'file') {
         const f = item.getAsFile();
-        if (f) files.push(f);
+        if (f && isAttachableDataFile(f)) files.push(f);
       }
     }
     if (files.length === 0 && list.files?.length) {
       for (const f of Array.from(list.files)) {
-        if (f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(f.name)) {
+        if (isAttachableDataFile(f)) {
           files.push(f);
         }
       }

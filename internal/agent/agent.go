@@ -223,6 +223,12 @@ func (r *Runner) ListProviders() []ProviderOption {
 					DefaultEffort: EffortHigh,
 				},
 				{
+					ID:            "astra",
+					Name:          "Astra",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
+					DefaultEffort: EffortHigh,
+				},
+				{
 					ID:            "grok",
 					Name:          "Grok",
 					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh},
@@ -250,6 +256,7 @@ var cursorModelPrefixes = map[string]string{
 	"sonnet": "claude-sonnet-5-5",
 	"opus":   "claude-opus-5-5",
 	"sol":    "gpt-6.2-sol",
+	"astra":  "gpt-6.3-astra",
 	"grok":   "grok-4.7",
 	"neon":   "gemini-4-neon",
 }
@@ -297,10 +304,12 @@ func buildAttachmentsPromptPrefix(st *store.Store, projectID string, attachments
 		return "", ""
 	}
 	type resolved struct {
-		name string
-		path string
+		name    string
+		path    string
+		isImage bool
 	}
-	items := make([]resolved, 0, len(attachments))
+	var images []resolved
+	var files []resolved
 	for _, att := range attachments {
 		absPath, err := st.ResolveChatAttachmentPath(projectID, att.FileName)
 		if err != nil {
@@ -310,22 +319,43 @@ func buildAttachmentsPromptPrefix(st *store.Store, projectID string, attachments
 		if name == "" {
 			name = att.FileName
 		}
-		items = append(items, resolved{name: name, path: absPath})
+		isImg := strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") ||
+			att.MimeType == ""
+		item := resolved{name: name, path: absPath, isImage: isImg}
+		if isImg {
+			images = append(images, item)
+		} else {
+			files = append(files, item)
+		}
 	}
-	if len(items) == 0 {
+	if len(images) == 0 && len(files) == 0 {
 		return "", ""
 	}
 	var b strings.Builder
-	b.WriteString("[Attached Images]\n")
-	b.WriteString("The user attached the following image file(s). Inspect them using your file Read tool before answering:\n")
-	for _, item := range items {
-		b.WriteString("- ")
-		b.WriteString(item.path)
-		b.WriteString(" (")
-		b.WriteString(item.name)
-		b.WriteString(")\n")
+	if len(images) > 0 {
+		b.WriteString("[Attached Images]\n")
+		b.WriteString("The user attached the following image file(s). Inspect them using your file Read tool before answering:\n")
+		for _, item := range images {
+			b.WriteString("- ")
+			b.WriteString(item.path)
+			b.WriteString(" (")
+			b.WriteString(item.name)
+			b.WriteString(")\n")
+		}
+		b.WriteString("[/Attached Images]\n\n")
 	}
-	b.WriteString("[/Attached Images]\n\n")
+	if len(files) > 0 {
+		b.WriteString("[Attached Files]\n")
+		b.WriteString("The user attached the following data file(s). Inspect them before answering:\n")
+		for _, item := range files {
+			b.WriteString("- ")
+			b.WriteString(item.path)
+			b.WriteString(" (")
+			b.WriteString(item.name)
+			b.WriteString(")\n")
+		}
+		b.WriteString("[/Attached Files]\n\n")
+	}
 	return b.String(), st.ChatAttachmentsDir(projectID)
 }
 

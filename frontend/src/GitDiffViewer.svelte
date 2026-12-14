@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FileDiff } from '../bindings/steel/internal/git/models.js';
+  import { highlightHunkLines } from './codeHighlight.js';
   import { fileStatusMeta } from './gitMeta.js';
 
   let {
@@ -13,6 +14,13 @@
   } = $props();
 
   let collapsed = $state<Record<string, boolean>>({});
+
+  const highlightedHunksByFile = $derived(
+    diffs.map((file) => {
+      const path = file.path || file.oldPath || '';
+      return (file.hunks ?? []).map((hunk) => highlightHunkLines(hunk.lines ?? [], path));
+    }),
+  );
 
   const toggleFile = (path: string): void => {
     if (!collapsible) return;
@@ -70,21 +78,22 @@
             <div class="diff-body">
               <table class="diff-table">
                 <tbody>
-                  {#each file.hunks ?? [] as hunk}
+                  {#each file.hunks ?? [] as hunk, hIdx}
+                    {@const htmlLines = highlightedHunksByFile[idx]?.[hIdx] ?? []}
                     <tr class="hunk-row">
                       <td class="ln ln-old"></td>
                       <td class="ln ln-new"></td>
                       <td class="sign"></td>
                       <td class="code hunk-code">{hunk.header}</td>
                     </tr>
-                    {#each hunk.lines as line}
+                    {#each hunk.lines as line, lIdx}
                       <tr class="line-row kind-{line.kind}">
                         <td class="ln ln-old">{line.oldLine > 0 ? line.oldLine : ''}</td>
                         <td class="ln ln-new">{line.newLine > 0 ? line.newLine : ''}</td>
                         <td class="sign">
                           {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
                         </td>
-                        <td class="code"><pre>{line.content}</pre></td>
+                        <td class="code"><pre class="hljs-code">{@html htmlLines[lIdx] ?? ''}</pre></td>
                       </tr>
                     {/each}
                   {/each}
@@ -313,11 +322,15 @@
   }
 
   .line-row.kind-add {
-    background: rgba(74, 222, 128, 0.07);
+    background: rgba(74, 222, 128, 0.08);
+  }
+
+  .line-row.kind-add .ln-old {
+    box-shadow: inset 2px 0 0 rgba(74, 222, 128, 0.42);
   }
 
   .line-row.kind-add .ln {
-    color: rgba(134, 239, 172, 0.45);
+    color: rgba(134, 239, 172, 0.48);
   }
 
   .line-row.kind-add .sign {
@@ -326,15 +339,19 @@
   }
 
   .line-row.kind-add .code {
-    color: #ecfdf5;
+    color: #e4e4e7;
   }
 
   .line-row.kind-del {
-    background: rgba(248, 113, 113, 0.075);
+    background: rgba(248, 113, 113, 0.085);
+  }
+
+  .line-row.kind-del .ln-old {
+    box-shadow: inset 2px 0 0 rgba(248, 113, 113, 0.45);
   }
 
   .line-row.kind-del .ln {
-    color: rgba(252, 165, 165, 0.45);
+    color: rgba(252, 165, 165, 0.48);
   }
 
   .line-row.kind-del .sign {
@@ -343,7 +360,26 @@
   }
 
   .line-row.kind-del .code {
-    color: #fef2f2;
+    color: #e4e4e7;
+  }
+
+  .line-row.kind-add .code :global(.hljs-comment),
+  .line-row.kind-del .code :global(.hljs-comment) {
+    color: #7c7c89;
+  }
+
+  .code :global(mark.diff-word-add) {
+    background: rgba(74, 222, 128, 0.22);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+
+  .code :global(mark.diff-word-del) {
+    background: rgba(248, 113, 113, 0.24);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
   }
 
   .line-row.kind-meta {

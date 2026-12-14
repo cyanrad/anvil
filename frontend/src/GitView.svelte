@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import hljs from 'highlight.js';
+  import { highlightCodeLines } from './codeHighlight.js';
   import {
     AddRemote,
     CheckoutPullRequest,
@@ -80,10 +80,16 @@
   import ProjectSelector from './ProjectSelector.svelte';
   import GitBranchSelector from './GitBranchSelector.svelte';
   import GitDiffViewer from './GitDiffViewer.svelte';
+  import DataTableViewer from './DataTableViewer.svelte';
   import { renderMarkdown } from './markdown.js';
   import {
+    detectTabularFormatFromPath,
+    normalizeBackendTableData,
+    parseDelimitedText,
+    type TabularDataset,
+  } from './tabular.js';
+  import {
     checksStateMeta,
-    detectHighlightLang,
     fileStatusMeta,
     formatBytes,
     formatCompactTime,
@@ -151,6 +157,7 @@
   let codePath = $state('');
   let treeEntries = $state<TreeEntry[]>([]);
   let viewingFile = $state<FileContent | null>(null);
+  let codeViewMode = $state<'table' | 'raw'>('table');
   let loadingCode = $state(false);
   let codeCopied = $state(false);
 
@@ -245,6 +252,9 @@
     });
   });
 
+  let refreshSeq = 0;
+  let ghStatusPromise: Promise<GitHubStatus | null> | null = null;
+
   const resetViewCaches = (): void => {
     selectedFile = null;
     activeFileDiff = null;
@@ -261,10 +271,75 @@
     issues = [];
     workflowRuns = [];
     releases = [];
+    branches = [];
+    worktrees = [];
+    compareBase = '';
+    compareHead = '';
+    ghStatus = null;
+    ghStatusPromise = null;
     linkRemoteOpen = false;
     publishGhOpen = false;
     newPROpen = false;
     newIssueOpen = false;
+  };
+
+  const ensureGitHubStatus = async (force = false): Promise<GitHubStatus | null> => {
+    const proj = activeProject;
+    if (!proj) return null;
+    if (!force && ghStatus) return ghStatus;
+    if (!force && ghStatusPromise) return ghStatusPromise;
+    const wd = workDir;
+    const seq = refreshSeq;
+    const req = GetGitHubStatus(proj.id, wd)
+      .then((gh) => {
+        if (seq === refreshSeq) {
+          ghStatus = gh ?? null;
+          if (!compareBase && gh?.repo?.defaultBranch) {
+            compareBase = gh.repo.defaultBranch;
+          }
+        }
+        return gh ?? null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (ghStatusPromise === req) ghStatusPromise = null;
+      });
+    ghStatusPromise = req;
+    return req;
+  };
+
+  const refreshChangesOnly = async (): Promise<void> => {
+    const proj = activeProject;
+    if (!proj) return;
+    const wd = workDir;
+    const seq = refreshSeq;
+    const [info] = await Promise.all([
+      GetRepoInfo(proj.id, wd).catch(() => null),
+      loadChanges(),
+    ]);
+    if (seq !== refreshSeq) return;
+    if (info) {
+      repoInfo = info;
+      gitRevision += 1;
+    }
+  };
+
+  const ensureBranchesLoaded = async (): Promise<void> => {
+    const proj = activeProject;
+    if (!proj || branches.length > 0) return;
+    const wd = workDir;
+    const seq = refreshSeq;
+    try {
+      const brs = (await ListBranches(proj.id, wd)) ?? [];
+      if (seq !== refreshSeq) return;
+      branches = brs;
+      if (!compareBase) {
+        const locals = branches.filter((b) => !b.isRemote);
+        compareBase =
+          ghStatus?.repo?.defaultBranch ||
+          (locals.some((b) => b.name === 'main') ? 'main' : locals[0]?.name || '');
+      }
+    } catch {}
   };
 
   const refreshAll = async (): Promise<void> => {
@@ -274,29 +349,31 @@
       ghStatus = null;
       return;
     }
+    const seq = ++refreshSeq;
+    const wd = workDir;
     loadingRepo = true;
     try {
-      const info = await GetRepoInfo(proj.id, workDir);
+      // On the default Changes tab, kick off local status/diff in parallel with GetRepoInfo at t=0.
+      // Never invoke GitHub CLI (`gh`) on local git tabs — only when opening PRs/Issues/Actions.
+      const changesTask = tab === 'changes' ? loadChanges() : null;
+      const info = await GetRepoInfo(proj.id, wd);
+      if (seq !== refreshSeq) return;
       repoInfo = info ?? null;
       gitRevision += 1;
+
       if (info?.isGitRepo) {
-        const [brs, wts, gh] = await Promise.all([
-          ListBranches(proj.id, workDir).catch(() => []),
-          ListWorktrees(proj.id).catch(() => []),
-          GetGitHubStatus(proj.id, workDir).catch(() => null),
-        ]);
-        branches = brs ?? [];
-        worktrees = wts ?? [];
-        ghStatus = gh ?? null;
-        if (!compareBase) {
-          compareBase = gh?.repo?.defaultBranch || (localBranches.some((b) => b.name === 'main') ? 'main' : localBranches[0]?.name || '');
-        }
         if (!compareHead) {
           compareHead = info.branch || '';
         }
-        await refreshActiveTab();
+
+        if (changesTask) {
+          await changesTask;
+        } else {
+          await refreshActiveTab();
+        }
       } else {
         ghStatus = null;
+        ghStatusPromise = null;
         branches = [];
         worktrees = [];
         wtStatus = null;
@@ -304,7 +381,9 @@
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
-      loadingRepo = false;
+      if (seq === refreshSeq) {
+        loadingRepo = false;
+      }
     }
   };
 
@@ -315,9 +394,11 @@
         await loadChanges();
         break;
       case 'code':
+        void ensureBranchesLoaded();
         await loadCodeTree(codePath);
         break;
       case 'commits':
+        void ensureBranchesLoaded();
         if (commitsMode === 'history') {
           await loadCommits(false);
         } else {
@@ -506,7 +587,7 @@
     if (!activeProject) return;
     try {
       await StageFiles(activeProject.id, workDir, paths);
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     }
@@ -516,7 +597,7 @@
     if (!activeProject) return;
     try {
       await UnstageFiles(activeProject.id, workDir, paths);
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     }
@@ -528,7 +609,7 @@
     try {
       await DiscardFile(activeProject.id, workDir, file.path, file.untracked);
       notify('ok', `Discarded ${file.path}`);
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     }
@@ -558,7 +639,7 @@
       } else {
         notify('ok', 'Committed changes');
       }
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -573,7 +654,7 @@
       await StashSave(activeProject.id, workDir, stashMessage.trim(), true);
       stashMessage = '';
       notify('ok', 'Saved changes to stash');
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -587,7 +668,7 @@
     try {
       await StashPop(activeProject.id, workDir, ref);
       notify('ok', `Applied ${ref}`);
-      await refreshAll();
+      await refreshChangesOnly();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -631,6 +712,7 @@
     loadingCode = true;
     try {
       viewingFile = await GetRepoFileContent(activeProject.id, workDir, codeRef, entry.path);
+      codeViewMode = 'table';
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -638,23 +720,32 @@
     }
   };
 
+  const viewingTable = $derived.by<TabularDataset | null>(() => {
+    if (!viewingFile) return null;
+    if (viewingFile.table) {
+      return normalizeBackendTableData(viewingFile.table);
+    }
+    if (viewingFile.binary) return null;
+    const fmt = detectTabularFormatFromPath(viewingFile.path);
+    if (fmt !== 'csv' && fmt !== 'tsv') return null;
+    const sheet = parseDelimitedText(
+      viewingFile.content ?? '',
+      fmt === 'tsv' ? '\t' : ',',
+      viewingFile.path.split('/').pop(),
+    );
+    if (sheet.headers.length === 0) return null;
+    return {
+      format: fmt,
+      fileName: viewingFile.path.split('/').pop(),
+      sheets: [sheet],
+      raw: viewingFile.content ?? '',
+      size: viewingFile.size,
+    };
+  });
+
   const highlightedCodeLines = $derived.by(() => {
     if (!viewingFile || viewingFile.binary) return [];
-    const content = viewingFile.content ?? '';
-    const lang = detectHighlightLang(viewingFile.path);
-    if (lang && content.length <= 120_000 && hljs.getLanguage(lang)) {
-      try {
-        const html = hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
-        return html.split('\n');
-      } catch {
-        // fallback to plain lines
-      }
-    }
-    return content
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .split('\n');
+    return highlightCodeLines(viewingFile.content ?? '', viewingFile.path);
   });
 
   const copyViewingFile = async (): Promise<void> => {
@@ -788,9 +879,11 @@
 
   // --- Pull Requests Tab ---
   const loadPRs = async (): Promise<void> => {
-    if (!activeProject || !ghStatus?.authenticated || !ghStatus?.hasRemote) return;
+    if (!activeProject) return;
     loadingPRs = true;
     try {
+      const gh = await ensureGitHubStatus();
+      if (!gh?.authenticated || !gh?.hasRemote) return;
       prs = (await ListPullRequests(activeProject.id, workDir, prStateFilter)) ?? [];
       if (selectedPRNumber && !prs.some((p) => p.number === selectedPRNumber)) {
         selectedPRNumber = null;
@@ -912,9 +1005,11 @@
 
   // --- Issues Tab ---
   const loadIssues = async (): Promise<void> => {
-    if (!activeProject || !ghStatus?.authenticated || !ghStatus?.hasRemote) return;
+    if (!activeProject) return;
     loadingIssues = true;
     try {
+      const gh = await ensureGitHubStatus();
+      if (!gh?.authenticated || !gh?.hasRemote) return;
       issues = (await ListGitHubIssues(activeProject.id, workDir, issueStateFilter)) ?? [];
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
@@ -1019,9 +1114,11 @@
 
   // --- Actions & Releases Tab ---
   const loadActionsAndReleases = async (): Promise<void> => {
-    if (!activeProject || !ghStatus?.authenticated || !ghStatus?.hasRemote) return;
+    if (!activeProject) return;
     loadingActions = true;
     try {
+      const gh = await ensureGitHubStatus();
+      if (!gh?.authenticated || !gh?.hasRemote) return;
       const [runs, rels] = await Promise.all([
         ListWorkflowRuns(activeProject.id, workDir, actionsBranchFilter, 25).catch(() => []),
         ListReleases(activeProject.id, workDir, 15).catch(() => []),
@@ -1164,19 +1261,17 @@
           >
             LINK REMOTE
           </button>
-          {#if ghStatus?.authenticated}
-            <button
-              type="button"
-              class="act-btn primary"
-              onclick={() => {
-                publishGhOpen = !publishGhOpen;
-                linkRemoteOpen = false;
-                publishRepoName = sanitizeBranchInput(activeProject.name);
-              }}
-            >
-              PUBLISH TO GITHUB
-            </button>
-          {/if}
+          <button
+            type="button"
+            class="act-btn primary"
+            onclick={() => {
+              publishGhOpen = !publishGhOpen;
+              linkRemoteOpen = false;
+              publishRepoName = sanitizeBranchInput(activeProject.name);
+            }}
+          >
+            PUBLISH TO GITHUB
+          </button>
         </div>
       </div>
 
@@ -1425,17 +1520,58 @@
                 <div class="cf-left">
                   <button type="button" class="rail-btn" onclick={() => (viewingFile = null)}>← BACK</button>
                   <span class="cf-path">{viewingFile.path}</span>
-                  <span class="cf-meta">{viewingFile.lineCount} lines · {formatBytes(viewingFile.size)}</span>
+                  {#if viewingTable?.format === 'xlsx'}
+                    <span class="cf-meta">
+                      {viewingTable.sheets.length} sheet{viewingTable.sheets.length === 1 ? '' : 's'} · {viewingFile.lineCount} rows · {formatBytes(viewingFile.size)}
+                    </span>
+                  {:else}
+                    <span class="cf-meta">{viewingFile.lineCount} lines · {formatBytes(viewingFile.size)}</span>
+                  {/if}
                 </div>
-                {#if !viewingFile.binary}
-                  <button type="button" class="rail-btn" onclick={() => void copyViewingFile()}>
-                    {codeCopied ? 'COPIED ✓' : 'COPY RAW'}
-                  </button>
-                {/if}
+                <div class="cf-actions">
+                  {#if viewingTable && viewingTable.format !== 'xlsx'}
+                    <div class="seg-toggle compact" role="tablist" aria-label="File view mode">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeViewMode === 'table'}
+                        class="seg-btn"
+                        class:active={codeViewMode === 'table'}
+                        onclick={() => (codeViewMode = 'table')}
+                      >
+                        TABLE
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeViewMode === 'raw'}
+                        class="seg-btn"
+                        class:active={codeViewMode === 'raw'}
+                        onclick={() => (codeViewMode = 'raw')}
+                      >
+                        RAW
+                      </button>
+                    </div>
+                  {/if}
+                  {#if !viewingFile.binary && viewingTable?.format !== 'xlsx'}
+                    <button type="button" class="rail-btn" onclick={() => void copyViewingFile()}>
+                      {codeCopied ? 'COPIED ✓' : 'COPY RAW'}
+                    </button>
+                  {/if}
+                </div>
               </div>
 
               {#if viewingFile.binary}
-                <div class="pane-msg">Binary file ({formatBytes(viewingFile.size)}) — preview not available.</div>
+                <div class="pane-msg">Binary file ({formatBytes(viewingFile.size)}) - preview not available.</div>
+              {:else if viewingTable && (viewingTable.format === 'xlsx' || codeViewMode === 'table')}
+                <DataTableViewer
+                  format={viewingTable.format}
+                  label={viewingFile.path}
+                  sheets={viewingTable.sheets}
+                  raw={viewingTable.raw}
+                  embedded={true}
+                  maxHeight="min(68vh, 720px)"
+                />
               {:else}
                 <div class="code-lines-wrap">
                   <table class="code-table">
@@ -1443,7 +1579,7 @@
                       {#each highlightedCodeLines as htmlLine, idx}
                         <tr>
                           <td class="cl-num">{idx + 1}</td>
-                          <td class="cl-src"><pre>{@html htmlLine || ' '}</pre></td>
+                          <td class="cl-src"><pre class="hljs-code">{@html htmlLine || ' '}</pre></td>
                         </tr>
                       {/each}
                     </tbody>
@@ -1610,7 +1746,7 @@
               <div class="detail-head-card">
                 <div class="dh-top">
                   <h3>Comparing <code>{compareResult.baseRef}</code> ... <code>{compareResult.headRef}</code></h3>
-                  {#if ghStatus?.authenticated && ghStatus?.hasRemote}
+                  {#if repoInfo?.hasGitHubRemote}
                     <button
                       type="button"
                       class="act-btn primary"
@@ -1808,7 +1944,9 @@
         </div>
 
       {:else if tab === 'prs'}
-        {#if !ghStatus?.ghInstalled || !ghStatus?.authenticated || !ghStatus?.hasRemote}
+        {#if !ghStatus}
+          <div class="pane-msg">Checking GitHub status...</div>
+        {:else if !ghStatus.ghInstalled || !ghStatus.authenticated || !ghStatus.hasRemote}
           <div class="gh-gate">
             <h3>GitHub Pull Requests</h3>
             {#if !ghStatus?.ghInstalled}
@@ -2020,7 +2158,9 @@
         {/if}
 
       {:else if tab === 'issues'}
-        {#if !ghStatus?.ghInstalled || !ghStatus?.authenticated || !ghStatus?.hasRemote}
+        {#if !ghStatus}
+          <div class="pane-msg">Checking GitHub status...</div>
+        {:else if !ghStatus.ghInstalled || !ghStatus.authenticated || !ghStatus.hasRemote}
           <div class="gh-gate">
             <h3>GitHub Issues</h3>
             <p>Connect a GitHub remote and authenticate with <code>gh auth login</code> to browse, create, comment on, and import GitHub issues into Steel tickets.</p>
@@ -2155,7 +2295,9 @@
         {/if}
 
       {:else if tab === 'actions'}
-        {#if !ghStatus?.ghInstalled || !ghStatus?.authenticated || !ghStatus?.hasRemote}
+        {#if !ghStatus}
+          <div class="pane-msg">Checking GitHub status...</div>
+        {:else if !ghStatus.ghInstalled || !ghStatus.authenticated || !ghStatus.hasRemote}
           <div class="gh-gate">
             <h3>GitHub Actions & Releases</h3>
             <p>Connect a GitHub remote and authenticate with <code>gh auth login</code> to monitor CI workflow runs, re-run failed jobs, and inspect releases.</p>
@@ -2948,8 +3090,22 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
     padding: 10px 14px;
     background: #141417;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .cf-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .seg-toggle.compact .seg-btn {
+    padding: 3px 8px;
+    font-size: 9.5px;
   }
 
   .cf-left {

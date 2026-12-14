@@ -42,6 +42,7 @@
   import ChatFeed, { type ChatMessage } from './ChatFeed.svelte';
   import MessageQueueBar from './MessageQueueBar.svelte';
   import TaskModal from './TaskModal.svelte';
+  import { detectTabularFormatFromPath, isTabularAttachment } from './tabular.js';
   import { extractTicketIdsFromText } from './chatActions.js';
   import { restoreMessageParts } from './chatTimeline.js';
   import {
@@ -147,6 +148,7 @@
   // Per-chat live sessions stay alive in the background across chat switches until explicitly stopped or app exits.
   let sessions = $state<Record<string, ChatSession>>({});
   let viewedSessionKey = $state<string | null>(null);
+  let scrollResetNonce = $state(0);
   let instantChatSwitch = $state(false);
 
   const currentSession = $derived(viewedSessionKey ? sessions[viewedSessionKey] ?? null : null);
@@ -309,6 +311,7 @@
     if (existing) {
       instantChatSwitch = true;
       viewedSessionKey = chatId;
+      scrollResetNonce += 1;
       syncComposerToSession(existing);
       onActiveChatChange?.(chatId);
       void refreshChatTickets(chatId);
@@ -325,6 +328,7 @@
       if (raced) {
         instantChatSwitch = true;
         viewedSessionKey = detail.chat.id;
+        scrollResetNonce += 1;
         syncComposerToSession(raced);
         onActiveChatChange?.(detail.chat.id);
         return;
@@ -384,6 +388,7 @@
       sessions = { ...sessions, [detail.chat.id]: loadedSession };
       instantChatSwitch = true;
       viewedSessionKey = detail.chat.id;
+      scrollResetNonce += 1;
       syncComposerToSession(loadedSession);
       onActiveChatChange?.(detail.chat.id);
     } catch (err) {
@@ -404,17 +409,20 @@
   const isImageFile = (file: File): boolean =>
     file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file.name);
 
+  const isAttachableFile = (file: File): boolean =>
+    isImageFile(file) || isTabularAttachment(file.name, file.type);
+
   const fileToDataUrl = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
+      reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
       reader.readAsDataURL(file);
     });
 
   const attachImageFiles = async (files: File[]): Promise<void> => {
     if (!activeProject) return;
-    const valid = files.filter(isImageFile);
+    const valid = files.filter(isAttachableFile);
     if (valid.length === 0) return;
 
     uploadingImages = true;
@@ -429,7 +437,7 @@
         pendingAttachments = [...pendingAttachments, ...saved];
       }
     } catch (err) {
-      console.error('Failed to attach image:', err);
+      console.error('Failed to attach file:', err);
     } finally {
       uploadingImages = false;
     }
@@ -455,7 +463,7 @@
 
   const handleWellDrop = (e: DragEvent): void => {
     draggingImages = false;
-    const files = Array.from(e.dataTransfer?.files ?? []).filter(isImageFile);
+    const files = Array.from(e.dataTransfer?.files ?? []).filter(isAttachableFile);
     if (files.length > 0) {
       e.preventDefault();
       void attachImageFiles(files);
@@ -1155,6 +1163,9 @@
       {#if chatActive}
         <ChatFeed
           sessionKey={viewedSessionKey ?? ''}
+          {scrollResetNonce}
+          projectId={activeProject?.id ?? ''}
+          workDir={currentSession?.workDir ?? ''}
           {messages}
           approvals={pendingApprovals}
           tickets={knownTickets}
@@ -1193,22 +1204,38 @@
         ondrop={handleWellDrop}
       >
         {#if pendingAttachments.length > 0 || uploadingImages}
-          <div class="att-strip" aria-label="Attached images">
+          <div class="att-strip" aria-label="Attached files">
             {#each pendingAttachments as att (att.id)}
-              <div class="att-chip" title={att.name}>
-                <img src={att.url} alt={att.name} />
-                <button
-                  type="button"
-                  class="att-remove"
-                  aria-label={`Remove ${att.name}`}
-                  onclick={() => removePendingAttachment(att.id)}
-                >
-                  ×
-                </button>
-              </div>
+              {#if isTabularAttachment(att.name, att.mimeType)}
+                {@const fmt = detectTabularFormatFromPath(att.name) ?? 'csv'}
+                <div class="att-chip tabular" title={att.name}>
+                  <span class="att-tab-fmt fmt-{fmt}">{fmt.toUpperCase()}</span>
+                  <span class="att-tab-name">{att.name}</span>
+                  <button
+                    type="button"
+                    class="att-remove"
+                    aria-label={`Remove ${att.name}`}
+                    onclick={() => removePendingAttachment(att.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              {:else}
+                <div class="att-chip" title={att.name}>
+                  <img src={att.url} alt={att.name} />
+                  <button
+                    type="button"
+                    class="att-remove"
+                    aria-label={`Remove ${att.name}`}
+                    onclick={() => removePendingAttachment(att.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              {/if}
             {/each}
             {#if uploadingImages}
-              <div class="att-loading" aria-label="Attaching image">…</div>
+              <div class="att-loading" aria-label="Attaching file">…</div>
             {/if}
           </div>
         {/if}
@@ -1240,7 +1267,7 @@
         <input
           bind:this={imageInputEl}
           type="file"
-          accept="image/*"
+          accept="image/*,.csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           multiple
           class="sr-file-input"
           onchange={handleFileInputChange}
@@ -1270,8 +1297,8 @@
             <button
               type="button"
               class="attach-img-btn"
-              aria-label="Attach image"
-              title="Attach image (or paste / drag & drop)"
+              aria-label="Attach image or table file"
+              title="Attach image, CSV, TSV, or XLSX (or paste / drag & drop)"
               disabled={!activeProject || uploadingImages}
               onmousedown={(e) => e.preventDefault()}
               onclick={() => imageInputEl?.click()}
@@ -1865,6 +1892,61 @@
     height: 100%;
     object-fit: cover;
     display: block;
+  }
+
+  .att-chip.tabular {
+    width: auto;
+    max-width: 220px;
+    height: 36px;
+    padding: 0 24px 0 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #141417;
+  }
+
+  .att-tab-fmt {
+    flex: 0 0 auto;
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-size: 8.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .att-tab-fmt.fmt-tsv {
+    color: #93c5fd;
+    border-color: rgba(96, 165, 250, 0.28);
+    background: rgba(96, 165, 250, 0.08);
+  }
+
+  .att-tab-fmt.fmt-csv {
+    color: #fcd34d;
+    border-color: rgba(251, 191, 36, 0.28);
+    background: rgba(251, 191, 36, 0.08);
+  }
+
+  .att-tab-fmt.fmt-xlsx {
+    color: #86efac;
+    border-color: rgba(74, 222, 128, 0.28);
+    background: rgba(74, 222, 128, 0.08);
+  }
+
+  .att-tab-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: #d4d4d8;
+  }
+
+  .att-chip.tabular .att-remove {
+    top: 50%;
+    right: 5px;
+    transform: translateY(-50%);
+    opacity: 0.7;
   }
 
   .att-remove {

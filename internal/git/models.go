@@ -1,5 +1,7 @@
 package git
 
+import "steel/internal/tabular"
+
 // RemoteInfo describes a configured git remote and parsed GitHub coordinates when applicable.
 type RemoteInfo struct {
 	Name        string `json:"name"`
@@ -200,13 +202,14 @@ type TreeEntry struct {
 
 // FileContent holds file content for the GitHub-like code viewer.
 type FileContent struct {
-	Path      string `json:"path"`
-	Ref       string `json:"ref"`
-	Content   string `json:"content"`
-	Binary    bool   `json:"binary"`
-	Truncated bool   `json:"truncated"`
-	Size      int64  `json:"size"`
-	LineCount int    `json:"lineCount"`
+	Path      string             `json:"path"`
+	Ref       string             `json:"ref"`
+	Content   string             `json:"content"`
+	Binary    bool               `json:"binary"`
+	Truncated bool               `json:"truncated"`
+	Size      int64              `json:"size"`
+	LineCount int                `json:"lineCount"`
+	Table     *tabular.TableData `json:"table,omitempty"`
 }
 
 // CompareResult compares baseRef...headRef like GitHub's Compare view.

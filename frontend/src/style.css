@@ -34,3 +34,69 @@ select {
   display: flex;
   flex-direction: column;
 }
+
+/* Shared dark carved-metal syntax palette for highlight.js code & diff views. */
+.hljs-code .hljs-comment,
+.hljs-code .hljs-quote {
+  color: #63636e;
+  font-style: italic;
+}
+
+.hljs-code .hljs-keyword,
+.hljs-code .hljs-selector-tag,
+.hljs-code .hljs-meta .hljs-keyword,
+.hljs-code .hljs-doctag {
+  color: #c084fc;
+}
+
+.hljs-code .hljs-string,
+.hljs-code .hljs-regexp,
+.hljs-code .hljs-addition,
+.hljs-code .hljs-attribute,
+.hljs-code .hljs-meta .hljs-string {
+  color: #86efac;
+}
+
+.hljs-code .hljs-number,
+.hljs-code .hljs-literal,
+.hljs-code .hljs-variable.constant_,
+.hljs-code .hljs-symbol,
+.hljs-code .hljs-bullet {
+  color: #fb923c;
+}
+
+.hljs-code .hljs-title,
+.hljs-code .hljs-title.function_,
+.hljs-code .hljs-section {
+  color: #60a5fa;
+}
+
+.hljs-code .hljs-type,
+.hljs-code .hljs-title.class_,
+.hljs-code .hljs-built_in,
+.hljs-code .hljs-class .hljs-title {
+  color: #fcd34d;
+}
+
+.hljs-code .hljs-attr,
+.hljs-code .hljs-property,
+.hljs-code .hljs-variable,
+.hljs-code .hljs-template-variable,
+.hljs-code .hljs-params {
+  color: #93c5fd;
+}
+
+.hljs-code .hljs-tag,
+.hljs-code .hljs-name,
+.hljs-code .hljs-deletion {
+  color: #f87171;
+}
+
+.hljs-code .hljs-meta {
+  color: #a78bfa;
+}
+
+.hljs-code .hljs-punctuation,
+.hljs-code .hljs-operator {
+  color: #a1a1aa;
+}

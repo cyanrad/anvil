@@ -9,9 +9,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var ghAccountRegex = regexp.MustCompile(`Logged in to ([^\s]+) account ([^\s]+)`)
+
+// detectGitHubRemote inspects only `git remote -v` (fast, no status/worktree overhead).
+func detectGitHubRemote(targetDir string) (owner, repo, webURL string, ok bool) {
+	res, err := runGitReadOnly(targetDir, defaultGitTimeout, "remote", "-v")
+	if err != nil {
+		return "", "", "", false
+	}
+	for _, r := range parseRemotes(res.stdout) {
+		if r.IsGitHub {
+			if !ok || r.Name == "origin" {
+				ok = true
+				owner = r.GitHubOwner
+				repo = r.GitHubRepo
+				webURL = r.WebURL
+			}
+		}
+	}
+	return owner, repo, webURL, ok
+}
 
 // GetGitHubStatus checks gh CLI availability, auth state, and GitHub repository metadata for the project.
 func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, error) {
@@ -19,6 +39,14 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 	if err != nil {
 		return GitHubStatus{Error: err.Error()}, nil
 	}
+
+	cacheKey := strings.ToLower(cleanAbsPath(targetDir))
+	s.ghCacheMu.Lock()
+	if cached, ok := s.ghCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
+		s.ghCacheMu.Unlock()
+		return cached.status, nil
+	}
+	s.ghCacheMu.Unlock()
 
 	status := GitHubStatus{}
 	if _, lookErr := exec.LookPath("gh"); lookErr != nil {
@@ -28,21 +56,28 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 	}
 	status.GHInstalled = true
 
+	owner, repoName, repoURL, hasRemote := detectGitHubRemote(targetDir)
+	if hasRemote {
+		status.HasRemote = true
+		status.Owner = owner
+		status.RepoName = repoName
+		status.RepoURL = repoURL
+	}
+
 	var (
-		wg         sync.WaitGroup
-		verOut     string
-		authOut    string
-		authErr    error
-		repoInfo   RepoInfo
+		wg       sync.WaitGroup
+		authOut  string
+		authErr  error
+		repoRes  cmdResult
+		repoErr  error
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if res, e := runGH(targetDir, defaultGHTimeout, "--version"); e == nil {
 			lines := strings.Split(strings.TrimSpace(res.stdout), "\n")
 			if len(lines) > 0 {
 				status.GHVersion = strings.TrimSpace(lines[0])
-				verOut = status.GHVersion
 			}
 		}
 	}()
@@ -52,12 +87,19 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 		authOut = strings.TrimSpace(res.stdout + "\n" + res.stderr)
 		authErr = e
 	}()
-	go func() {
-		defer wg.Done()
-		repoInfo, _ = s.GetRepoInfo(projectID, workDir)
-	}()
+	if hasRemote {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			repoRes, repoErr = runGH(
+				targetDir,
+				defaultGHTimeout,
+				"repo", "view", owner+"/"+repoName,
+				"--json", "nameWithOwner,description,url,isPrivate,defaultBranchRef,stargazerCount,forkCount,viewerPermission",
+			)
+		}()
+	}
 	wg.Wait()
-	_ = verOut
 
 	if authErr == nil {
 		status.Authenticated = true
@@ -70,21 +112,8 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 		status.AuthMessage = strings.TrimSpace(authOut)
 	}
 
-	if repoInfo.HasGitHubRemote {
-		status.HasRemote = true
-		status.Owner = repoInfo.GitHubOwner
-		status.RepoName = repoInfo.GitHubRepo
-		status.RepoURL = repoInfo.GitHubURL
-	}
-
-	if status.Authenticated && status.HasRemote {
-		res, rErr := runGH(
-			targetDir,
-			defaultGHTimeout,
-			"repo", "view", status.Owner+"/"+status.RepoName,
-			"--json", "nameWithOwner,description,url,isPrivate,defaultBranchRef,stargazerCount,forkCount,viewerPermission",
-		)
-		if rErr == nil {
+	if status.Authenticated && hasRemote {
+		if repoErr == nil {
 			var raw struct {
 				NameWithOwner    string `json:"nameWithOwner"`
 				Description      string `json:"description"`
@@ -97,7 +126,7 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 				ForkCount        int    `json:"forkCount"`
 				ViewerPermission string `json:"viewerPermission"`
 			}
-			if jErr := json.Unmarshal([]byte(res.stdout), &raw); jErr == nil {
+			if jErr := json.Unmarshal([]byte(repoRes.stdout), &raw); jErr == nil {
 				status.Repo = &GitHubRepoInfo{
 					NameWithOwner:    raw.NameWithOwner,
 					Description:      raw.Description,
@@ -110,9 +139,13 @@ func (s *Service) GetGitHubStatus(projectID, workDir string) (GitHubStatus, erro
 				}
 			}
 		} else {
-			status.Error = rErr.Error()
+			status.Error = repoErr.Error()
 		}
 	}
+
+	s.ghCacheMu.Lock()
+	s.ghCache[cacheKey] = cachedGHStatus{status: status, expiresAt: time.Now().Add(ghStatusCacheTTL)}
+	s.ghCacheMu.Unlock()
 
 	return status, nil
 }
@@ -145,6 +178,7 @@ func (s *Service) CreateGitHubRepo(projectID, workDir, name, description string,
 	if err != nil {
 		return GitOpResult{Success: false, Summary: "Failed to create GitHub repo", Output: out}, err
 	}
+	s.invalidateGitHubCache()
 	return GitOpResult{Success: true, Summary: fmt.Sprintf("Created GitHub repo %s", repoName), Output: out}, nil
 }
 
@@ -153,11 +187,11 @@ func (s *Service) githubRepoSlug(projectID, workDir string) (targetDir, slug str
 	if err != nil {
 		return "", "", err
 	}
-	info, _ := s.GetRepoInfo(projectID, workDir)
-	if !info.HasGitHubRemote {
+	owner, repoName, _, ok := detectGitHubRemote(targetDir)
+	if !ok {
 		return targetDir, "", errors.New("no GitHub remote configured for this repository")
 	}
-	return targetDir, info.GitHubOwner + "/" + info.GitHubRepo, nil
+	return targetDir, owner + "/" + repoName, nil
 }
 
 // ListPullRequests lists GitHub pull requests for the repository.

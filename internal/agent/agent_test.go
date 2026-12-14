@@ -110,6 +110,8 @@ func TestResolveCursorModels(t *testing.T) {
 		{"sonnet", EffortMax, "claude-sonnet-5-5-max"},
 		{"opus", EffortXHigh, "claude-opus-5-5-xhigh"},
 		{"sol", EffortLow, "gpt-6.2-sol-low"},
+		{"astra", EffortHigh, "gpt-6.3-astra-high"},
+		{"astra", EffortMax, "gpt-6.3-astra-max"},
 		{"grok", EffortMedium, "grok-4.7-medium"},
 		{"neon", EffortXHigh, "gemini-4-neon-xhigh"},
 		{"auto", "", "auto"},

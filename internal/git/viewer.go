@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"steel/internal/tabular"
 )
 
 // GetStatus returns the working tree's staged, unstaged, untracked, and conflicted files with line stats.
@@ -20,20 +22,23 @@ func (s *Service) GetStatus(projectID, workDir string) (WorkingTreeStatus, error
 		return WorkingTreeStatus{}, err
 	}
 
-	res, err := runGitReadOnly(targetDir, defaultGitTimeout, "status", "--porcelain=v1", "-b")
-	if err != nil {
-		return WorkingTreeStatus{}, err
-	}
-
 	st := WorkingTreeStatus{
 		Files: make([]FileChange, 0),
 	}
 
-	// Collect numstat for staged and unstaged changes in parallel.
+	// Run status and both numstat diffs concurrently instead of serially.
+	var (
+		res   cmdResult
+		stErr error
+	)
 	stagedStats := make(map[string]statPair)
 	unstagedStats := make(map[string]statPair)
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		res, stErr = runGitReadOnly(targetDir, defaultGitTimeout, "status", "--porcelain=v1", "-b")
+	}()
 	go func() {
 		defer wg.Done()
 		if r, e := runGitReadOnly(targetDir, defaultGitTimeout, "diff", "--cached", "--numstat"); e == nil {
@@ -47,6 +52,10 @@ func (s *Service) GetStatus(projectID, workDir string) (WorkingTreeStatus, error
 		}
 	}()
 	wg.Wait()
+
+	if stErr != nil {
+		return WorkingTreeStatus{}, stErr
+	}
 
 	for _, rawLine := range strings.Split(res.stdout, "\n") {
 		line := strings.TrimRight(rawLine, "\r")
@@ -374,7 +383,7 @@ func (s *Service) GetFileDiff(projectID, workDir, filePath string, staged bool) 
 		return FileDiff{}, errors.New("file path is required")
 	}
 
-	args := []string{"diff", "--no-color", "--unified=3"}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3"}
 	if staged {
 		args = append(args, "--cached")
 	}
@@ -388,10 +397,12 @@ func (s *Service) GetFileDiff(projectID, workDir, filePath string, staged bool) 
 	raw := res.stdout
 	if strings.TrimSpace(raw) == "" && !staged {
 		// Check if it is an untracked file on disk and synthesize an all-additions diff.
-		abs := cleanAbsPath(filepath.Join(targetDir, filepath.FromSlash(clean)))
-		if strings.HasPrefix(strings.ToLower(abs), strings.ToLower(cleanAbsPath(targetDir))) {
-			if data, readErr := os.ReadFile(abs); readErr == nil {
-				return synthesizeAddedFileDiff(clean, data), nil
+		if _, trackErr := runGitReadOnly(targetDir, defaultGitTimeout, "ls-files", "--error-unmatch", "--", clean); trackErr != nil {
+			abs := cleanAbsPath(filepath.Join(targetDir, filepath.FromSlash(clean)))
+			if strings.HasPrefix(strings.ToLower(abs), strings.ToLower(cleanAbsPath(targetDir))) {
+				if data, readErr := os.ReadFile(abs); readErr == nil {
+					return synthesizeAddedFileDiff(clean, data), nil
+				}
 			}
 		}
 	}
@@ -600,7 +611,7 @@ func (s *Service) GetCommitDetail(projectID, workDir, sha string) (CommitDetail,
 	}()
 	go func() {
 		defer wg.Done()
-		diffRes, _ = runGitReadOnly(targetDir, defaultGitTimeout, "show", "--format=", "--no-color", "--unified=3", cleanSHA)
+		diffRes, _ = runGitReadOnly(targetDir, defaultGitTimeout, "show", "--format=", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", cleanSHA)
 	}()
 	wg.Wait()
 
@@ -744,7 +755,8 @@ func (s *Service) ListRepoTree(projectID, workDir, ref, dirPath string) ([]TreeE
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	// Enrich up to 40 visible entries with last-commit info concurrently (fast, bounded).
+	// Enrich visible entries with last-commit info via a single fast git log pass first,
+	// falling back to at most 12 per-entry queries for older untouched paths.
 	logRef := cleanRef
 	if logRef == "" || logRef == "WORKING_TREE" {
 		logRef = "HEAD"
@@ -753,28 +765,98 @@ func (s *Service) ListRepoTree(projectID, workDir, ref, dirPath string) ([]TreeE
 	if limit > 40 {
 		limit = 40
 	}
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	const sep = "\x1f"
-	for i := 0; i < limit; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			r, e := runGitReadOnly(targetDir, defaultGitTimeout, "log", "-n1", "--format=%h"+sep+"%s"+sep+"%cr", logRef, "--", entries[idx].Path)
-			if e != nil {
-				return
+	if limit > 0 {
+		nameToIdx := make(map[string]int, limit)
+		for i := 0; i < limit; i++ {
+			nameToIdx[entries[i].Name] = i
+		}
+		const (
+			recSep = "\x1e"
+			fldSep = "\x1f"
+		)
+		logArgs := []string{"log", "-n250", "--name-only", "--format=" + recSep + "%h" + fldSep + "%s" + fldSep + "%cr", logRef}
+		if cleanDir != "" {
+			logArgs = append(logArgs, "--", cleanDir)
+		}
+		prefix := ""
+		if cleanDir != "" {
+			prefix = cleanDir + "/"
+		}
+		remaining := limit
+		if r, e := runGitReadOnly(targetDir, defaultGitTimeout, logArgs...); e == nil {
+			for _, rec := range strings.Split(r.stdout, recSep) {
+				if remaining <= 0 {
+					break
+				}
+				rec = strings.TrimSpace(rec)
+				if rec == "" {
+					continue
+				}
+				lines := strings.Split(rec, "\n")
+				meta := strings.Split(strings.TrimRight(lines[0], "\r"), fldSep)
+				if len(meta) < 3 {
+					continue
+				}
+				for _, rawPath := range lines[1:] {
+					p := strings.TrimSpace(strings.TrimRight(rawPath, "\r"))
+					if p == "" {
+						continue
+					}
+					p = unquoteGitPath(p)
+					if prefix != "" {
+						if !strings.HasPrefix(p, prefix) {
+							continue
+						}
+						p = p[len(prefix):]
+					}
+					seg := p
+					if slash := strings.IndexByte(p, '/'); slash >= 0 {
+						seg = p[:slash]
+					}
+					if idx, ok := nameToIdx[seg]; ok && entries[idx].LastCommitSHA == "" {
+						entries[idx].LastCommitSHA = meta[0]
+						entries[idx].LastCommitMessage = meta[1]
+						entries[idx].LastCommitDate = meta[2]
+						remaining--
+						if remaining <= 0 {
+							break
+						}
+					}
+				}
 			}
-			parts := strings.Split(strings.TrimSpace(r.stdout), sep)
-			if len(parts) == 3 {
-				entries[idx].LastCommitSHA = parts[0]
-				entries[idx].LastCommitMessage = parts[1]
-				entries[idx].LastCommitDate = parts[2]
+		}
+
+		// Fallback for a small bounded set of older entries untouched in the last 250 commits.
+		if remaining > 0 {
+			const maxFallback = 12
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 6)
+			scheduled := 0
+			for i := 0; i < limit && scheduled < maxFallback; i++ {
+				if entries[i].LastCommitSHA != "" {
+					continue
+				}
+				scheduled++
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					r, e := runGitReadOnly(targetDir, defaultGitTimeout, "log", "-n1", "--format=%h"+fldSep+"%s"+fldSep+"%cr", logRef, "--", entries[idx].Path)
+					if e != nil {
+						return
+					}
+					parts := strings.Split(strings.TrimSpace(r.stdout), fldSep)
+					if len(parts) == 3 {
+						entries[idx].LastCommitSHA = parts[0]
+						entries[idx].LastCommitMessage = parts[1]
+						entries[idx].LastCommitDate = parts[2]
+					}
+				}(i)
 			}
-		}(i)
+			wg.Wait()
+		}
 	}
-	wg.Wait()
 
 	return entries, nil
 }
@@ -810,6 +892,24 @@ func (s *Service) GetRepoFileContent(projectID, workDir, ref, filePath string) (
 	}
 
 	size := int64(len(data))
+	tabularFmt := tabular.DetectFormat(cleanPath)
+	if tabularFmt == "xlsx" {
+		tbl, tErr := tabular.ParseBytes(cleanPath, data)
+		if tErr == nil {
+			totalLines := 0
+			for _, sh := range tbl.Sheets {
+				totalLines += sh.TotalRows
+			}
+			return FileContent{
+				Path:      cleanPath,
+				Ref:       cleanRef,
+				Binary:    false,
+				Size:      size,
+				LineCount: totalLines,
+				Table:     &tbl,
+			}, nil
+		}
+	}
 	if isBinaryBytes(data) {
 		return FileContent{
 			Path:   cleanPath,
@@ -819,8 +919,12 @@ func (s *Service) GetRepoFileContent(projectID, workDir, ref, filePath string) (
 		}, nil
 	}
 	truncated := false
-	if len(data) > maxFileViewBytes {
-		data = data[:maxFileViewBytes]
+	maxBytes := maxFileViewBytes
+	if tabularFmt == "csv" || tabularFmt == "tsv" {
+		maxBytes = tabular.MaxTextBytes
+	}
+	if len(data) > maxBytes {
+		data = data[:maxBytes]
 		truncated = true
 	}
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -878,7 +982,7 @@ func (s *Service) CompareRefs(projectID, workDir, baseRef, headRef string) (Comp
 	}()
 	go func() {
 		defer wg.Done()
-		diffRes, diffErr = runGitReadOnly(targetDir, defaultGitTimeout, "diff", "--no-color", "--unified=3", base+"..."+head)
+		diffRes, diffErr = runGitReadOnly(targetDir, defaultGitTimeout, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base+"..."+head)
 	}()
 	wg.Wait()
 

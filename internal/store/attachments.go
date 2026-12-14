@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"steel/internal/tabular"
 )
 
 // ChatAttachmentsDir returns the directory storing image attachments for a project's chats.
@@ -46,6 +48,15 @@ func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (Chat
 			case strings.Contains(header, "image/bmp"):
 				detectedExt = ".bmp"
 				mimeType = "image/bmp"
+			case strings.Contains(header, "text/csv"):
+				detectedExt = ".csv"
+				mimeType = "text/csv"
+			case strings.Contains(header, "text/tab-separated-values"):
+				detectedExt = ".tsv"
+				mimeType = "text/tab-separated-values"
+			case strings.Contains(header, "spreadsheetml.sheet"):
+				detectedExt = ".xlsx"
+				mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 			}
 			raw = raw[comma+1:]
 		}
@@ -53,13 +64,13 @@ func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (Chat
 
 	data, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		return ChatAttachment{}, fmt.Errorf("%w: invalid base64 image data", ErrInvalidInput)
+		return ChatAttachment{}, fmt.Errorf("%w: invalid base64 attachment data", ErrInvalidInput)
 	}
 	if len(data) == 0 {
-		return ChatAttachment{}, fmt.Errorf("%w: empty image data", ErrInvalidInput)
+		return ChatAttachment{}, fmt.Errorf("%w: empty attachment data", ErrInvalidInput)
 	}
 	if len(data) > 20*1024*1024 {
-		return ChatAttachment{}, fmt.Errorf("%w: image exceeds 20MB limit", ErrInvalidInput)
+		return ChatAttachment{}, fmt.Errorf("%w: attachment exceeds 20MB limit", ErrInvalidInput)
 	}
 
 	cleanName := strings.TrimSpace(filepath.Base(filename))
@@ -81,6 +92,12 @@ func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (Chat
 		mimeType = "image/svg+xml"
 	case ".bmp":
 		mimeType = "image/bmp"
+	case ".csv":
+		mimeType = "text/csv"
+	case ".tsv":
+		mimeType = "text/tab-separated-values"
+	case ".xlsx":
+		mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 	default:
 		if detectedExt != "" {
 			ext = detectedExt
@@ -132,4 +149,63 @@ func (s *Store) ResolveChatAttachmentPath(projectID, filename string) (string, e
 		return "", ErrNotFound
 	}
 	return full, nil
+}
+
+// ReadChatAttachmentTable parses an attached CSV, TSV, or XLSX file into structured tabular sheets.
+func (s *Store) ReadChatAttachmentTable(projectID, filename string) (tabular.TableData, error) {
+	fullPath, err := s.ResolveChatAttachmentPath(projectID, filename)
+	if err != nil {
+		return tabular.TableData{}, err
+	}
+	if tabular.DetectFormat(fullPath) == "" {
+		return tabular.TableData{}, fmt.Errorf("%w: not a supported tabular file", ErrInvalidInput)
+	}
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		return tabular.TableData{}, fmt.Errorf("read tabular attachment: %w", err)
+	}
+	return tabular.ParseBytes(fullPath, data)
+}
+
+// ReadProjectTable parses a CSV, TSV, or XLSX file inside the project folder or active workDir.
+func (s *Store) ReadProjectTable(projectID, workDir, filePath string) (tabular.TableData, error) {
+	proj, err := s.GetProject(projectID)
+	if err != nil {
+		return tabular.TableData{}, err
+	}
+	baseDir := strings.TrimSpace(workDir)
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(proj.Folder)
+	}
+	if baseDir == "" {
+		return tabular.TableData{}, fmt.Errorf("%w: project folder is not configured", ErrInvalidInput)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return tabular.TableData{}, err
+	}
+	absBase = filepath.Clean(absBase)
+
+	cleanRel := strings.TrimSpace(filePath)
+	if cleanRel == "" {
+		return tabular.TableData{}, fmt.Errorf("%w: file path is required", ErrInvalidInput)
+	}
+	var target string
+	if filepath.IsAbs(cleanRel) {
+		target = filepath.Clean(cleanRel)
+	} else {
+		target = filepath.Clean(filepath.Join(absBase, filepath.FromSlash(cleanRel)))
+	}
+	rel, err := filepath.Rel(absBase, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return tabular.TableData{}, fmt.Errorf("%w: path escapes project directory", ErrInvalidInput)
+	}
+	if tabular.DetectFormat(target) == "" {
+		return tabular.TableData{}, fmt.Errorf("%w: not a supported tabular file", ErrInvalidInput)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return tabular.TableData{}, err
+	}
+	return tabular.ParseBytes(target, data)
 }

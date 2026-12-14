@@ -1,6 +1,8 @@
 package git
 
 import (
+	"archive/zip"
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -288,5 +290,167 @@ func TestViewerDiffCommitsTreeAndCompare(t *testing.T) {
 	}
 	if cmp.Ahead != 1 || cmp.FilesChanged != 2 {
 		t.Fatalf("unexpected CompareRefs: %+v", cmp)
+	}
+}
+
+func TestSubdirectoryProjectInsideGitRepo(t *testing.T) {
+	st, svc, rootProj := setupTestGitRepo(t)
+	initRepoWithCommit(t, svc, rootProj)
+
+	// Create a sibling directory with a tracked file and a subdirectory (.claude) used as the project folder.
+	sqlDir := filepath.Join(rootProj.Folder, "layers", "modl")
+	subDir := filepath.Join(rootProj.Folder, ".claude")
+	if err := os.MkdirAll(sqlDir, 0o755); err != nil {
+		t.Fatalf("mkdir sqlDir: %v", err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir subDir: %v", err)
+	}
+	sqlFile := filepath.Join(sqlDir, "query.sql")
+	if err := os.WriteFile(sqlFile, []byte("SELECT 1;\n"), 0o644); err != nil {
+		t.Fatalf("write sqlFile: %v", err)
+	}
+	if err := svc.StageFiles(rootProj.ID, "", nil); err != nil {
+		t.Fatalf("StageFiles: %v", err)
+	}
+	if _, err := svc.Commit(rootProj.ID, "", "Add query.sql", false); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	subProj, err := st.CreateProject(store.CreateProjectInput{
+		Name:   "Subdir Project",
+		Folder: subDir,
+	})
+	if err != nil {
+		t.Fatalf("create sub project: %v", err)
+	}
+
+	// Modify tracked file outside .claude and add an untracked file outside .claude.
+	if err := os.WriteFile(sqlFile, []byte("SELECT 1;\nSELECT 2;\n"), 0o644); err != nil {
+		t.Fatalf("modify sqlFile: %v", err)
+	}
+	newFile := filepath.Join(sqlDir, "extra.sql")
+	if err := os.WriteFile(newFile, []byte("SELECT 3;\n"), 0o644); err != nil {
+		t.Fatalf("write newFile: %v", err)
+	}
+
+	info, err := svc.GetRepoInfo(subProj.ID, "")
+	if err != nil {
+		t.Fatalf("GetRepoInfo: %v", err)
+	}
+	if !info.IsGitRepo || !samePath(info.WorkDir, rootProj.Folder) {
+		t.Fatalf("expected repo root %q as WorkDir, got %+v", rootProj.Folder, info)
+	}
+
+	stRes, err := svc.GetStatus(subProj.ID, "")
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if len(stRes.Files) != 2 {
+		t.Fatalf("expected 2 changed files, got %+v", stRes.Files)
+	}
+
+	modDiff, err := svc.GetFileDiff(subProj.ID, "", "layers/modl/query.sql", false)
+	if err != nil {
+		t.Fatalf("GetFileDiff modified: %v", err)
+	}
+	if modDiff.Additions != 1 || len(modDiff.Hunks) == 0 {
+		t.Fatalf("expected parsed diff hunks for sibling file from subdir project, got %+v", modDiff)
+	}
+
+	newDiff, err := svc.GetFileDiff(subProj.ID, "", "layers/modl/extra.sql", false)
+	if err != nil {
+		t.Fatalf("GetFileDiff untracked: %v", err)
+	}
+	if newDiff.Status != "A" || newDiff.Additions != 1 || len(newDiff.Hunks) == 0 {
+		t.Fatalf("expected synthetic diff for untracked sibling file from subdir project, got %+v", newDiff)
+	}
+
+	// Stage, diff staged, and unstage the sibling file from the subdirectory project.
+	if err := svc.StageFiles(subProj.ID, "", []string{"layers/modl/query.sql"}); err != nil {
+		t.Fatalf("StageFiles from subdir project: %v", err)
+	}
+	stagedDiff, err := svc.GetFileDiff(subProj.ID, "", "layers/modl/query.sql", true)
+	if err != nil {
+		t.Fatalf("GetFileDiff staged: %v", err)
+	}
+	if stagedDiff.Additions != 1 || len(stagedDiff.Hunks) == 0 {
+		t.Fatalf("expected staged diff hunks, got %+v", stagedDiff)
+	}
+	if err := svc.UnstageFiles(subProj.ID, "", []string{"layers/modl/query.sql"}); err != nil {
+		t.Fatalf("UnstageFiles from subdir project: %v", err)
+	}
+
+	// Working-tree Code browser should read from the repository root, not only .claude.
+	fc, err := svc.GetRepoFileContent(subProj.ID, "", "", "layers/modl/query.sql")
+	if err != nil {
+		t.Fatalf("GetRepoFileContent working tree: %v", err)
+	}
+	if fc.LineCount != 2 {
+		t.Fatalf("expected 2 lines in working tree file, got %+v", fc)
+	}
+}
+
+func makeMinimalXLSXBytes(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	entries := map[string]string{
+		"xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>UAE</t></is></c><c r="B2"><v>420</v></c></row></sheetData></worksheet>`,
+	}
+	for name, body := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create: %v", err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("zip write: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestGetRepoFileContentXLSXWorkingTreeAndCommit(t *testing.T) {
+	_, svc, proj := setupTestGitRepo(t)
+	initRepoWithCommit(t, svc, proj)
+
+	xlsxPath := filepath.Join(proj.Folder, "reports", "sales.xlsx")
+	if err := os.MkdirAll(filepath.Dir(xlsxPath), 0o755); err != nil {
+		t.Fatalf("mkdir reports: %v", err)
+	}
+	if err := os.WriteFile(xlsxPath, makeMinimalXLSXBytes(t), 0o644); err != nil {
+		t.Fatalf("write xlsx: %v", err)
+	}
+
+	// Working tree read parses XLSX directly into FileContent.Table.
+	wt, err := svc.GetRepoFileContent(proj.ID, "", "WORKING_TREE", "reports/sales.xlsx")
+	if err != nil {
+		t.Fatalf("GetRepoFileContent working tree xlsx: %v", err)
+	}
+	if wt.Binary || wt.Table == nil || len(wt.Table.Sheets) != 1 {
+		t.Fatalf("expected parsed xlsx table in working tree, got %+v", wt)
+	}
+	if wt.Table.Sheets[0].Name != "Sales" || wt.Table.Sheets[0].Rows[0][0] != "UAE" || wt.Table.Sheets[0].Rows[0][1] != "420" {
+		t.Fatalf("unexpected xlsx sheet content: %+v", wt.Table.Sheets[0])
+	}
+
+	// Committed ref read (git show HEAD:reports/sales.xlsx) also preserves raw binary bytes and parses XLSX.
+	if err := svc.StageFiles(proj.ID, "", []string{"reports/sales.xlsx"}); err != nil {
+		t.Fatalf("stage xlsx: %v", err)
+	}
+	if _, err := svc.Commit(proj.ID, "", "Add sales xlsx", false); err != nil {
+		t.Fatalf("commit xlsx: %v", err)
+	}
+	fromHead, err := svc.GetRepoFileContent(proj.ID, "", "HEAD", "reports/sales.xlsx")
+	if err != nil {
+		t.Fatalf("GetRepoFileContent HEAD xlsx: %v", err)
+	}
+	if fromHead.Binary || fromHead.Table == nil || len(fromHead.Table.Sheets) != 1 || fromHead.Table.Sheets[0].Rows[0][1] != "420" {
+		t.Fatalf("expected parsed xlsx table from HEAD ref, got %+v", fromHead)
 	}
 }

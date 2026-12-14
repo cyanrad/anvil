@@ -1,9 +1,12 @@
 package store
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -79,5 +82,79 @@ func TestChatAttachmentsStorageAndPersistence(t *testing.T) {
 	}
 	if len(detail.QueuedMessages) != 1 || len(detail.QueuedMessages[0].Attachments) != 1 || detail.QueuedMessages[0].Attachments[0].FileName != att.FileName {
 		t.Fatalf("expected queued message attachments to round-trip, got %+v", detail.QueuedMessages)
+	}
+}
+
+func TestTabularAttachmentsAndReadProjectTable(t *testing.T) {
+	st := openTestStore(t)
+	projDir := t.TempDir()
+	proj, err := st.CreateProject(CreateProjectInput{Name: "DataProj", Folder: projDir})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// CSV attachment
+	csvPayload := base64.StdEncoding.EncodeToString([]byte("metric,value\nrev,100\nfee,25\n"))
+	csvAtt, err := st.SaveChatAttachment(proj.ID, "metrics.csv", "data:text/csv;base64,"+csvPayload)
+	if err != nil {
+		t.Fatalf("SaveChatAttachment csv: %v", err)
+	}
+	if !strings.HasSuffix(csvAtt.FileName, ".csv") || csvAtt.MimeType != "text/csv" {
+		t.Fatalf("unexpected csv attachment: %+v", csvAtt)
+	}
+	csvTbl, err := st.ReadChatAttachmentTable(proj.ID, csvAtt.FileName)
+	if err != nil {
+		t.Fatalf("ReadChatAttachmentTable csv: %v", err)
+	}
+	if csvTbl.Format != "csv" || len(csvTbl.Sheets) != 1 || len(csvTbl.Sheets[0].Rows) != 2 {
+		t.Fatalf("unexpected csv table: %+v", csvTbl)
+	}
+
+	// XLSX attachment
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range map[string]string{
+		"xl/workbook.xml":            `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml":   `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Widget</t></is></c><c r="B2"><v>7</v></c></row></sheetData></worksheet>`,
+	} {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte(body))
+	}
+	_ = zw.Close()
+
+	xlsxPayload := base64.StdEncoding.EncodeToString(buf.Bytes())
+	xlsxAtt, err := st.SaveChatAttachment(proj.ID, "book.xlsx", xlsxPayload)
+	if err != nil {
+		t.Fatalf("SaveChatAttachment xlsx: %v", err)
+	}
+	if !strings.HasSuffix(xlsxAtt.FileName, ".xlsx") {
+		t.Fatalf("expected .xlsx extension, got %+v", xlsxAtt)
+	}
+	xlsxTbl, err := st.ReadChatAttachmentTable(proj.ID, xlsxAtt.FileName)
+	if err != nil {
+		t.Fatalf("ReadChatAttachmentTable xlsx: %v", err)
+	}
+	if xlsxTbl.Format != "xlsx" || len(xlsxTbl.Sheets) != 1 || xlsxTbl.Sheets[0].Rows[0][0] != "Widget" {
+		t.Fatalf("unexpected xlsx table: %+v", xlsxTbl)
+	}
+
+	// ReadProjectTable inside project dir + path escape rejection.
+	tsvPath := filepath.Join(projDir, "nested", "metrics.tsv")
+	if err := os.MkdirAll(filepath.Dir(tsvPath), 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := os.WriteFile(tsvPath, []byte("a\tb\n1\t2\n"), 0o644); err != nil {
+		t.Fatalf("write tsv: %v", err)
+	}
+	projTbl, err := st.ReadProjectTable(proj.ID, "", "nested/metrics.tsv")
+	if err != nil {
+		t.Fatalf("ReadProjectTable: %v", err)
+	}
+	if projTbl.Format != "tsv" || len(projTbl.Sheets[0].Rows) != 1 {
+		t.Fatalf("unexpected project tsv table: %+v", projTbl)
+	}
+	if _, err := st.ReadProjectTable(proj.ID, "", "../escape.tsv"); err == nil {
+		t.Fatalf("expected path escape error")
 	}
 }

@@ -1,9 +1,24 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import type { QuestionAnswerInput } from '../bindings/steel/internal/agent/models.js';
+  import {
+    ReadChatAttachmentTable,
+    ReadProjectTable,
+  } from '../bindings/steel/internal/store/store.js';
   import type { ChatAttachment, Ticket } from '../bindings/steel/internal/store/models.js';
+  import DataTableViewer from './DataTableViewer.svelte';
+  import {
+    detectTabularFormatFromPath,
+    extractXlsxPathFromSummary,
+    isTabularAttachment,
+    normalizeBackendTableData,
+    parseToolTabularOutput,
+    splitMarkdownSegments,
+    type TabularDataset,
+  } from './tabular.js';
   import { effortMeta, providerMeta } from './agentMeta.js';
   import { extractAssistantCopyText } from './chatActions.js';
+  import { resolveAutoStickOnScroll } from './chatScroll.js';
   import type { ChatMessagePart, ChatToolCall } from './chatTimeline.js';
   import {
     checklistPartKey,
@@ -77,6 +92,9 @@
 
   let {
     sessionKey = '',
+    scrollResetNonce = 0,
+    projectId = '',
+    workDir = '',
     messages,
     approvals = [],
     tickets = [],
@@ -87,6 +105,9 @@
     onEditUserMessage,
   }: {
     sessionKey?: string;
+    scrollResetNonce?: number;
+    projectId?: string;
+    workDir?: string;
     messages: ChatMessage[];
     approvals?: ChatApproval[];
     tickets?: Ticket[];
@@ -105,8 +126,16 @@
   let autoStick = $state(true);
   let switchingThread = false;
   let jumpingToBottom = false;
+  let lastScrollTop = 0;
   let switchSeq = 0;
   let lightboxAttachment = $state<ChatAttachment | null>(null);
+  let tableModal = $state<{
+    title: string;
+    loading: boolean;
+    error: string;
+    data: TabularDataset | null;
+  } | null>(null);
+  let tableModalBackdropDown = false;
   let thinkingOpen = $state<Record<string, boolean>>({});
   let toolOpen = $state<Record<string, boolean>>({});
   let toolGroupOpen = $state<Record<string, boolean>>({});
@@ -127,7 +156,7 @@
   let findSeq = 0;
 
   const SEARCH_BLOCK_SELECTOR =
-    '.user-text, .part-md, .thinking-body, .tool-body, .tool-summary, .checklist-text, .msg-error';
+    '.user-text, .assistant-body, .dtv-table, .thinking-body, .tool-output, .tool-summary, .checklist-text, .assistant-error';
 
   const clearThreadHighlights = (): void => {
     findRanges = [];
@@ -287,7 +316,7 @@
   const handleGlobalFindKeydown = (e: KeyboardEvent): void => {
     // Only claim Ctrl+F when the Home thread view is actually visible (App keeps Home mounted).
     if (!scrollEl || scrollEl.offsetParent === null) return;
-    if (lightboxAttachment) return;
+    if (lightboxAttachment || tableModal) return;
     if (e.key === 'Escape' && findOpen) {
       e.preventDefault();
       e.stopPropagation();
@@ -425,6 +454,48 @@
     toolGroupOpen = { ...toolGroupOpen, [key]: !toolGroupOpen[key] };
   };
 
+  const openTabularAttachment = async (att: ChatAttachment): Promise<void> => {
+    if (!projectId) return;
+    tableModal = { title: att.name, loading: true, error: '', data: null };
+    try {
+      const res = await ReadChatAttachmentTable(projectId, att.fileName);
+      const norm = normalizeBackendTableData(res);
+      if (!norm) {
+        tableModal = { title: att.name, loading: false, error: 'No tabular data found.', data: null };
+        return;
+      }
+      tableModal = { title: att.name, loading: false, error: '', data: norm };
+    } catch (err) {
+      tableModal = {
+        title: att.name,
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+        data: null,
+      };
+    }
+  };
+
+  const openProjectTableFile = async (filePath: string): Promise<void> => {
+    if (!projectId || !filePath) return;
+    tableModal = { title: filePath, loading: true, error: '', data: null };
+    try {
+      const res = await ReadProjectTable(projectId, workDir, filePath);
+      const norm = normalizeBackendTableData(res);
+      if (!norm) {
+        tableModal = { title: filePath, loading: false, error: 'No tabular data found.', data: null };
+        return;
+      }
+      tableModal = { title: filePath, loading: false, error: '', data: norm };
+    } catch (err) {
+      tableModal = {
+        title: filePath,
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+        data: null,
+      };
+    }
+  };
+
   /** Smooth height + margin + opacity + vertical glide reveal for collapsible thinking/tool panels. */
   const reveal = (node: HTMLElement, { duration = 220 }: { duration?: number } = {}) => {
     const reduced =
@@ -459,12 +530,15 @@
   const scrollToBottomNow = (): void => {
     if (!scrollEl || scrollEl.clientHeight === 0) return;
     scrollEl.scrollTop = scrollEl.scrollHeight;
+    lastScrollTop = scrollEl.scrollTop;
   };
 
-  // Always start at the bottom whenever opening or switching to a chat thread.
+  // Always start at the bottom whenever opening, re-opening, or switching to a chat thread.
   $effect(() => {
     const _key = sessionKey;
+    const _nonce = scrollResetNonce;
     void _key;
+    void _nonce;
     editingMsgId = null;
     editingDraft = '';
     const seq = ++switchSeq;
@@ -474,10 +548,13 @@
     void tick().then(() => {
       scrollToBottomNow();
       requestAnimationFrame(() => {
+        if (seq !== switchSeq) return;
         scrollToBottomNow();
-        if (seq === switchSeq) {
+        requestAnimationFrame(() => {
+          if (seq !== switchSeq) return;
+          scrollToBottomNow();
           switchingThread = false;
-        }
+        });
       });
     });
   });
@@ -487,7 +564,10 @@
     if (!scrollEl || !contentEl || typeof ResizeObserver === 'undefined') return;
     let rafId = 0;
     const observer = new ResizeObserver(() => {
-      if (!autoStick || rafId !== 0) return;
+      if (!autoStick) return;
+      // Pin synchronously first so any pending scroll event sees the updated scrollTop and cannot detach autoStick.
+      scrollToBottomNow();
+      if (rafId !== 0) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         if (autoStick) {
@@ -521,15 +601,25 @@
   });
 
   const handleScroll = (): void => {
-    if (!scrollEl || scrollEl.clientHeight === 0 || switchingThread) return;
-    const distFromBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-    const atBottom = distFromBottom < 40;
-    // Ignore intermediate positions of the smooth jump-to-bottom animation so the button stays hidden.
-    if (jumpingToBottom) {
-      if (atBottom) jumpingToBottom = false;
+    if (!scrollEl || scrollEl.clientHeight === 0) return;
+    if (switchingThread) {
+      scrollToBottomNow();
       return;
     }
-    autoStick = atBottom;
+    const next = resolveAutoStickOnScroll(
+      { autoStick, jumpingToBottom, prevScrollTop: lastScrollTop },
+      {
+        scrollTop: scrollEl.scrollTop,
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+      },
+    );
+    autoStick = next.autoStick;
+    jumpingToBottom = next.jumpingToBottom;
+    lastScrollTop = next.nextScrollTop;
+    if (next.shouldSnapToBottom) {
+      scrollToBottomNow();
+    }
   };
 
   // Any direct user scroll input cancels an in-flight jump-to-bottom animation.
@@ -582,7 +672,9 @@
 <svelte:window
   onkeydown={(e) => {
     if (e.key === 'Escape') {
-      if (lightboxAttachment) {
+      if (tableModal) {
+        tableModal = null;
+      } else if (lightboxAttachment) {
         lightboxAttachment = null;
       } else if (editingMsgId) {
         cancelEdit();
@@ -626,14 +718,27 @@
             {#if atts.length > 0}
               <div class="user-attachments">
                 {#each atts as att (att.id)}
-                  <button
-                    type="button"
-                    class="user-att-thumb"
-                    title={att.name}
-                    onclick={() => (lightboxAttachment = att)}
-                  >
-                    <img src={att.url} alt={att.name} />
-                  </button>
+                  {#if isTabularAttachment(att.name, att.mimeType)}
+                    {@const tabFmt = detectTabularFormatFromPath(att.name) ?? 'csv'}
+                    <button
+                      type="button"
+                      class="user-att-table"
+                      title={`View ${att.name} as table`}
+                      onclick={() => void openTabularAttachment(att)}
+                    >
+                      <span class="att-fmt fmt-{tabFmt}">{tabFmt.toUpperCase()}</span>
+                      <span class="att-file-name">{att.name}</span>
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="user-att-thumb"
+                      title={att.name}
+                      onclick={() => (lightboxAttachment = att)}
+                    >
+                      <img src={att.url} alt={att.name} />
+                    </button>
+                  {/if}
                 {/each}
               </div>
             {/if}
@@ -774,32 +879,56 @@
               {@const toolKey = `${msg.id}:${toolPart.id}`}
               {@const isToolOpen = Boolean(toolOpen[toolKey])}
               {@const hasOutput = Boolean(toolPart.tool.output)}
+              {@const xlsxToolPath = projectId ? extractXlsxPathFromSummary(toolPart.tool.summary ?? '') : null}
               <div class="tool-card" class:open={isToolOpen}>
-                <button
-                  type="button"
-                  class="tool-summary"
-                  class:expandable={hasOutput}
-                  aria-expanded={hasOutput ? isToolOpen : undefined}
-                  onclick={() => {
-                    if (hasOutput) toggleToolOpen(toolKey);
-                  }}
-                >
-                  <span
-                    class="tool-dot"
-                    class:running={toolPart.tool.status === 'running'}
-                    aria-hidden="true"
-                  ></span>
-                  <span class="tool-name">{formatDisplayToolName(toolPart.tool.name)}</span>
-                  {#if toolPart.tool.summary}
-                    <span class="tool-arg">{toolPart.tool.summary}</span>
+                <div class="tool-summary-row">
+                  <button
+                    type="button"
+                    class="tool-summary"
+                    class:expandable={hasOutput}
+                    aria-expanded={hasOutput ? isToolOpen : undefined}
+                    onclick={() => {
+                      if (hasOutput) toggleToolOpen(toolKey);
+                    }}
+                  >
+                    <span
+                      class="tool-dot"
+                      class:running={toolPart.tool.status === 'running'}
+                      aria-hidden="true"
+                    ></span>
+                    <span class="tool-name">{formatDisplayToolName(toolPart.tool.name)}</span>
+                    {#if toolPart.tool.summary}
+                      <span class="tool-arg">{toolPart.tool.summary}</span>
+                    {/if}
+                    {#if toolPart.tool.status === 'done' && toolPart.tool.durationSeconds !== undefined}
+                      <span class="tool-dur">{toolPart.tool.durationSeconds.toFixed(1)}s</span>
+                    {/if}
+                  </button>
+                  {#if xlsxToolPath}
+                    <button
+                      type="button"
+                      class="tool-table-btn"
+                      title={`Preview ${xlsxToolPath} as table`}
+                      onclick={() => void openProjectTableFile(xlsxToolPath)}
+                    >
+                      TABLE
+                    </button>
                   {/if}
-                  {#if toolPart.tool.status === 'done' && toolPart.tool.durationSeconds !== undefined}
-                    <span class="tool-dur">{toolPart.tool.durationSeconds.toFixed(1)}s</span>
-                  {/if}
-                </button>
+                </div>
                 {#if isToolOpen && toolPart.tool.output}
+                  {@const parsedToolTable = parseToolTabularOutput(toolPart.tool.summary ?? '', toolPart.tool.output)}
                   <div class="tool-output-wrap" transition:reveal={{ duration: 200 }}>
-                    <pre class="tool-output">{toolPart.tool.output}</pre>
+                    {#if parsedToolTable}
+                      <DataTableViewer
+                        format={parsedToolTable.format}
+                        label={parsedToolTable.label}
+                        sheets={[parsedToolTable.sheet]}
+                        raw={parsedToolTable.raw}
+                        maxHeight="300px"
+                      />
+                    {:else}
+                      <pre class="tool-output">{toolPart.tool.output}</pre>
+                    {/if}
                   </div>
                 {/if}
               </div>
@@ -952,12 +1081,28 @@
               {:else if part.kind === 'question' && part.question}
                 <QuestionCard block={part.question} onAnswer={onAnswerQuestion} />
               {:else if part.kind === 'text'}
-                <div class="assistant-body md">
-                  {@html renderMarkdown(part.text ?? '')}
-                  {#if msg.streaming && idx === bodyParts.length - 1}
-                    <span class="stream-cursor" aria-hidden="true"></span>
+                {@const mdSegments = splitMarkdownSegments(part.text ?? '')}
+                {@const isLastStreamingPart = Boolean(msg.streaming) && idx === bodyParts.length - 1}
+                {#each mdSegments as seg, segIdx (`${part.id}:${segIdx}:${seg.kind}`)}
+                  {#if seg.kind === 'table'}
+                    <DataTableViewer
+                      format={seg.format}
+                      label={seg.label}
+                      sheets={[seg.sheet]}
+                      raw={seg.raw}
+                    />
+                  {:else}
+                    <div class="assistant-body md">
+                      {@html renderMarkdown(seg.text)}
+                      {#if isLastStreamingPart && segIdx === mdSegments.length - 1}
+                        <span class="stream-cursor" aria-hidden="true"></span>
+                      {/if}
+                    </div>
                   {/if}
-                </div>
+                {/each}
+                {#if isLastStreamingPart && mdSegments.length > 0 && mdSegments[mdSegments.length - 1].kind === 'table'}
+                  <span class="stream-cursor" aria-hidden="true"></span>
+                {/if}
               {/if}
             {/if}
           {/each}
@@ -1200,6 +1345,52 @@
       </div>
     </div>
   {/if}
+
+  {#if tableModal}
+    <div
+      class="table-modal-backdrop"
+      role="presentation"
+      onpointerdown={(e) => {
+        tableModalBackdropDown = e.target === e.currentTarget;
+      }}
+      onclick={(e) => {
+        if (tableModalBackdropDown && e.target === e.currentTarget) {
+          tableModal = null;
+        }
+        tableModalBackdropDown = false;
+      }}
+    >
+      <div class="table-modal-dialog" role="dialog" aria-modal="true" aria-label={tableModal.title}>
+        <div class="table-modal-head">
+          <span class="table-modal-title" title={tableModal.title}>{tableModal.title}</span>
+          <button
+            type="button"
+            class="table-modal-close"
+            aria-label="Close table preview"
+            onclick={() => (tableModal = null)}
+          >
+            ×
+          </button>
+        </div>
+        <div class="table-modal-body">
+          {#if tableModal.loading}
+            <div class="table-modal-status">Loading spreadsheet…</div>
+          {:else if tableModal.error}
+            <div class="table-modal-status error">{tableModal.error}</div>
+          {:else if tableModal.data}
+            <DataTableViewer
+              format={tableModal.data.format}
+              label={tableModal.title}
+              sheets={tableModal.data.sheets}
+              raw={tableModal.data.raw}
+              embedded={true}
+              maxHeight="calc(82vh - 110px)"
+            />
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -1226,6 +1417,7 @@
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     padding: 18px 4px 16px 0;
   }
 
@@ -1296,8 +1488,6 @@
     flex-direction: column;
     align-items: flex-end;
     gap: 5px;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 72px;
   }
 
   .msg-user-group.editing {
@@ -1514,6 +1704,181 @@
     color: #a1a1aa;
   }
 
+  .user-att-table {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 280px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: #141417;
+    color: #e4e4e7;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .user-att-table:hover {
+    border-color: rgba(255, 255, 255, 0.24);
+    background: #1c1c21;
+  }
+
+  .att-fmt {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .att-fmt.fmt-tsv {
+    color: #93c5fd;
+    border-color: rgba(96, 165, 250, 0.28);
+    background: rgba(96, 165, 250, 0.08);
+  }
+
+  .att-fmt.fmt-csv {
+    color: #fcd34d;
+    border-color: rgba(251, 191, 36, 0.28);
+    background: rgba(251, 191, 36, 0.08);
+  }
+
+  .att-fmt.fmt-xlsx {
+    color: #86efac;
+    border-color: rgba(74, 222, 128, 0.28);
+    background: rgba(74, 222, 128, 0.08);
+  }
+
+  .att-file-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .table-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+    background: rgba(9, 9, 11, 0.8);
+    backdrop-filter: blur(6px);
+  }
+
+  .table-modal-dialog {
+    width: min(1080px, 92vw);
+    max-height: 86vh;
+    border-radius: 12px;
+    background: #141417;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .table-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background-image: radial-gradient(
+      circle 0.65px at 50% 50%,
+      rgba(255, 255, 255, 0.07) 100%,
+      transparent 100%
+    );
+    background-size: 7px 7px;
+  }
+
+  .table-modal-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    color: #d4d4d8;
+  }
+
+  .table-modal-close {
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #71717a;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .table-modal-close:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #f4f4f5;
+  }
+
+  .table-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .table-modal-status {
+    padding: 32px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: #a1a1aa;
+  }
+
+  .table-modal-status.error {
+    color: #fca5a5;
+  }
+
+  .tool-summary-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tool-summary-row .tool-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .tool-table-btn {
+    flex: 0 0 auto;
+    margin-right: 8px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid rgba(74, 222, 128, 0.28);
+    background: rgba(74, 222, 128, 0.08);
+    color: #86efac;
+    font: inherit;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    cursor: pointer;
+  }
+
+  .tool-table-btn:hover {
+    background: rgba(74, 222, 128, 0.16);
+    color: #bbf7d0;
+  }
+
   .user-text {
     margin: 0;
     font-size: 13.5px;
@@ -1572,8 +1937,6 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 180px;
   }
 
   .msg-assistant.streaming {

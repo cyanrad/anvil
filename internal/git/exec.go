@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,18 +29,52 @@ const (
 	defaultGHTimeout     = 30 * time.Second
 	maxDiffOutputBytes   = 2 * 1024 * 1024
 	maxFileViewBytes     = 512 * 1024
+	topLevelCacheTTL     = 30 * time.Second
+	ghStatusCacheTTL     = 60 * time.Second
+)
+
+type cachedTopLevel struct {
+	root      string
+	expiresAt time.Time
+}
+
+type cachedGHStatus struct {
+	status    GitHubStatus
+	expiresAt time.Time
+}
+
+var (
+	topLevelMu    sync.Mutex
+	topLevelCache = make(map[string]cachedTopLevel)
 )
 
 // Service provides local git, worktree, viewer, and GitHub operations exposed as a Wails service.
 // It deliberately holds no global lock across git/gh subprocesses so worktree operations and
 // background queries never lock the UI or other threads.
 type Service struct {
-	store *store.Store
+	store     *store.Store
+	ghCacheMu sync.Mutex
+	ghCache   map[string]cachedGHStatus
 }
 
 // NewService constructs a Git & GitHub Wails service backed by the Steel store.
 func NewService(st *store.Store) *Service {
-	return &Service{store: st}
+	return &Service{
+		store:   st,
+		ghCache: make(map[string]cachedGHStatus),
+	}
+}
+
+func (s *Service) invalidateGitHubCache() {
+	s.ghCacheMu.Lock()
+	clear(s.ghCache)
+	s.ghCacheMu.Unlock()
+}
+
+func invalidateTopLevelCache() {
+	topLevelMu.Lock()
+	clear(topLevelCache)
+	topLevelMu.Unlock()
 }
 
 type cmdResult struct {
@@ -173,35 +208,75 @@ func (s *Service) resolveProjectFolder(projectID string) (store.Project, error) 
 	return proj, nil
 }
 
-// resolveWorkDir validates workDir for projectID, defaulting to the project's main folder.
-// When workDir is provided, it must either match the project folder or be a registered git worktree
-// belonging to the same repository.
+func gitTopLevel(dir string) string {
+	key := strings.ToLower(cleanAbsPath(dir))
+	if key != "" {
+		now := time.Now()
+		topLevelMu.Lock()
+		if entry, ok := topLevelCache[key]; ok && now.Before(entry.expiresAt) {
+			topLevelMu.Unlock()
+			return entry.root
+		}
+		topLevelMu.Unlock()
+	}
+
+	res, err := runGitReadOnly(dir, defaultGitTimeout, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ""
+	}
+	top := strings.TrimSpace(res.stdout)
+	if top == "" {
+		return ""
+	}
+	cleaned := cleanAbsPath(top)
+	if key != "" && cleaned != "" {
+		topLevelMu.Lock()
+		topLevelCache[key] = cachedTopLevel{root: cleaned, expiresAt: time.Now().Add(topLevelCacheTTL)}
+		topLevelMu.Unlock()
+	}
+	return cleaned
+}
+
+// resolveWorkDir validates workDir for projectID, defaulting to the project's git worktree root
+// (or the project folder itself when not inside a git repository).
+// When workDir is provided, it must either match the project folder/worktree root or be a registered
+// git worktree belonging to the same repository.
 func (s *Service) resolveWorkDir(projectID, workDir string) (store.Project, string, error) {
 	proj, err := s.resolveProjectFolder(projectID)
 	if err != nil {
 		return store.Project{}, "", err
 	}
 	mainDir := cleanAbsPath(proj.Folder)
+	mainRoot := gitTopLevel(mainDir)
+	effectiveMain := mainDir
+	if mainRoot != "" {
+		effectiveMain = mainRoot
+	}
+
 	trimmed := strings.TrimSpace(workDir)
-	if trimmed == "" || samePath(trimmed, mainDir) {
-		return proj, mainDir, nil
+	if trimmed == "" || samePath(trimmed, mainDir) || (mainRoot != "" && samePath(trimmed, mainRoot)) {
+		return proj, effectiveMain, nil
 	}
 
 	target := cleanAbsPath(trimmed)
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
-		return proj, mainDir, fmt.Errorf("worktree directory does not exist: %s", target)
+		return proj, effectiveMain, fmt.Errorf("worktree directory does not exist: %s", target)
+	}
+	targetRoot := gitTopLevel(target)
+	if targetRoot == "" {
+		targetRoot = target
 	}
 
 	// Verify target is a registered worktree of this repository.
-	wts, err := listWorktreePaths(mainDir)
+	wts, err := listWorktreePaths(effectiveMain)
 	if err == nil {
 		for _, wt := range wts {
-			if samePath(wt, target) {
-				return proj, target, nil
+			if samePath(wt, targetRoot) || samePath(wt, target) {
+				return proj, wt, nil
 			}
 		}
 	}
-	return proj, mainDir, fmt.Errorf("directory %s is not a worktree of project %s", target, proj.Name)
+	return proj, effectiveMain, fmt.Errorf("directory %s is not a worktree of project %s", target, proj.Name)
 }
 
 func listWorktreePaths(repoDir string) ([]string, error) {

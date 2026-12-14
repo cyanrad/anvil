@@ -38,6 +38,8 @@ func (s *Service) InitRepo(projectID string) (RepoInfo, error) {
 	if _, err := runGit(proj.Folder, defaultGitTimeout, "init"); err != nil {
 		return RepoInfo{}, err
 	}
+	invalidateTopLevelCache()
+	s.invalidateGitHubCache()
 	return s.GetRepoInfo(projectID, "")
 }
 
@@ -48,8 +50,8 @@ func (s *Service) GetRepoInfo(projectID, workDir string) (RepoInfo, error) {
 		return RepoInfo{IsGitRepo: false, WorkDir: targetDir, Error: err.Error()}, nil
 	}
 
-	topRes, err := runGitReadOnly(targetDir, defaultGitTimeout, "rev-parse", "--show-toplevel")
-	if err != nil {
+	repoRoot := gitTopLevel(targetDir)
+	if repoRoot == "" {
 		return RepoInfo{
 			IsGitRepo:    false,
 			MainWorktree: cleanAbsPath(proj.Folder),
@@ -57,30 +59,21 @@ func (s *Service) GetRepoInfo(projectID, workDir string) (RepoInfo, error) {
 			Remotes:      []RemoteInfo{},
 		}, nil
 	}
-	repoRoot := cleanAbsPath(strings.TrimSpace(topRes.stdout))
 
-	// Determine the primary worktree root (usually proj.Folder).
-	mainWT := cleanAbsPath(proj.Folder)
-	if wts, wtErr := listWorktreePaths(targetDir); wtErr == nil && len(wts) > 0 {
-		mainWT = wts[0]
-	}
-
-	info := RepoInfo{
-		IsGitRepo:    true,
-		RepoRoot:     repoRoot,
-		MainWorktree: mainWT,
-		WorkDir:      targetDir,
-		IsWorktree:   !samePath(repoRoot, mainWT),
-		Remotes:      []RemoteInfo{},
-	}
-
-	// Run status --porcelain=v2 --branch and remote -v in parallel for snappy UI updates.
+	// Run worktree list, status --porcelain=v2 --branch, and remote -v in parallel for snappy UI updates.
 	var (
 		wg         sync.WaitGroup
+		wts        []string
 		statusOut  string
 		remotesOut string
 	)
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if list, wtErr := listWorktreePaths(targetDir); wtErr == nil {
+			wts = list
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		if res, sErr := runGitReadOnly(targetDir, defaultGitTimeout, "status", "--porcelain=v2", "--branch"); sErr == nil {
@@ -94,6 +87,20 @@ func (s *Service) GetRepoInfo(projectID, workDir string) (RepoInfo, error) {
 		}
 	}()
 	wg.Wait()
+
+	mainWT := repoRoot
+	if len(wts) > 0 {
+		mainWT = wts[0]
+	}
+
+	info := RepoInfo{
+		IsGitRepo:    true,
+		RepoRoot:     repoRoot,
+		MainWorktree: mainWT,
+		WorkDir:      targetDir,
+		IsWorktree:   !samePath(repoRoot, mainWT),
+		Remotes:      []RemoteInfo{},
+	}
 
 	parsePorcelainV2IntoRepoInfo(statusOut, &info)
 
@@ -756,7 +763,8 @@ func (s *Service) RemoveWorktree(projectID, worktreePath string, force bool) err
 	if target == "" {
 		return errors.New("worktree path is required")
 	}
-	if samePath(target, proj.Folder) {
+	mainRoot := gitTopLevel(proj.Folder)
+	if samePath(target, proj.Folder) || (mainRoot != "" && samePath(target, mainRoot)) {
 		return errors.New("cannot remove the main project worktree")
 	}
 	args := []string{"worktree", "remove"}
@@ -768,6 +776,7 @@ func (s *Service) RemoveWorktree(projectID, worktreePath string, force bool) err
 		return err
 	}
 	_, _ = runGit(proj.Folder, defaultGitTimeout, "worktree", "prune")
+	invalidateTopLevelCache()
 	return nil
 }
 
@@ -798,9 +807,15 @@ func (s *Service) AddRemote(projectID, workDir, name, rawURL string) error {
 	// If the remote already exists, update its URL instead of failing.
 	if _, checkErr := runGitReadOnly(targetDir, defaultGitTimeout, "remote", "get-url", name); checkErr == nil {
 		_, err = runGit(targetDir, defaultGitTimeout, "remote", "set-url", name, rawURL)
+		if err == nil {
+			s.invalidateGitHubCache()
+		}
 		return err
 	}
 	_, err = runGit(targetDir, defaultGitTimeout, "remote", "add", name, rawURL)
+	if err == nil {
+		s.invalidateGitHubCache()
+	}
 	return err
 }
 
