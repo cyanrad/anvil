@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -91,7 +91,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-latest
     permissions:
       contents: write
@@ -100,6 +100,12 @@ jobs:
         shell: pwsh
 
     steps:
+      - name: Checkout repository for tag lookup
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
@@ -110,13 +116,50 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          gh release view $tag --repo "${{ github.repository }}" 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/steel.exe dist/SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+          $repo = "${{ github.repository }}"
+          $sha  = "${{ github.sha }}"
+          $ref  = "${{ github.ref }}"
+
+          if ($ref.StartsWith("refs/tags/v")) {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            git fetch --tags --force origin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Reuse existing v* tag if this exact commit was already released (e.g. workflow re-run).
+            $existingOnHead = @(git tag --points-at $sha --list "v*" --sort=-version:refname)
+            if ($existingOnHead.Count -gt 0 -and $existingOnHead[0]) {
+              $tag = $existingOnHead[0].Trim()
+            } else {
+              $latestSemver = @(git tag --list "v*" --sort=-version:refname) |
+                Where-Object { $_ -match '^v(\d+)\.(\d+)\.(\d+)$' } |
+                Select-Object -First 1
+
+              if ($latestSemver -and $latestSemver -match '^v(\d+)\.(\d+)\.(\d+)$') {
+                $major = [int]$Matches[1]
+                $minor = [int]$Matches[2]
+                $patch = [int]$Matches[3] + 1
+                $tag = "v$major.$minor.$patch"
+              } else {
+                $tag = "v0.1.0"
+              }
+            }
+          }
+
+          Write-Host "Publishing release $tag for $sha"
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo $repo *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+
+          if ($exists) {
+            gh release upload $tag dist/steel.exe dist/SHA256SUMS.txt --repo $repo --clobber
           } else {
             gh release create $tag dist/steel.exe dist/SHA256SUMS.txt `
-              --repo "${{ github.repository }}" `
+              --repo $repo `
+              --target $sha `
               --title "$tag" `
               --generate-notes
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
