@@ -419,9 +419,10 @@ func (s *Store) UpdateChatMessage(msg ChatMessageRecord) error {
 	}
 	res, err := s.db.Exec(
 		`UPDATE chat_messages
-		 SET text = ?, thinking = ?, tools_json = ?, parts_json = ?, duration_seconds = ?, error = ?
+		 SET text = ?, thinking = ?, tools_json = ?, parts_json = ?, duration_seconds = ?, error = ?,
+		     attachments_json = COALESCE(NULLIF(?, ''), attachments_json)
 		 WHERE id = ?`,
-		msg.Text, msg.Thinking, msg.ToolsJSON, msg.PartsJSON, msg.DurationSeconds, msg.Error, msg.ID,
+		msg.Text, msg.Thinking, msg.ToolsJSON, msg.PartsJSON, msg.DurationSeconds, msg.Error, msg.AttachmentsJSON, msg.ID,
 	)
 	if err != nil {
 		return err
@@ -468,23 +469,25 @@ func (s *Store) SetChatWorkDir(chatID, workDir string) (ChatSummary, error) {
 	if err := tx.Commit(); err != nil {
 		return ChatSummary{}, err
 	}
-	detail, err := s.GetChat(chatID)
-	if err != nil {
-		return ChatSummary{}, err
-	}
-	return detail.Chat, nil
+	return LookupChatSummary(s, chatID)
 }
 
-// GetChat returns a chat session and all of its messages in chronological order.
-func (s *Store) GetChat(chatID string) (ChatDetail, error) {
+// LookupChatSummary reads only the chat row, without hydrating its transcript.
+func LookupChatSummary(s *Store, chatID string) (ChatSummary, error) {
 	c, err := scanChatSummary(s.db.QueryRow(
 		`SELECT id, project_id, conversation_id, title, provider_id, model_id, effort, work_dir, pinned, created_at, updated_at
 		 FROM chats WHERE id = ?`,
 		chatID,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
-		return ChatDetail{}, fmt.Errorf("%w: chat %s", ErrNotFound, chatID)
+		return ChatSummary{}, fmt.Errorf("%w: chat %s", ErrNotFound, chatID)
 	}
+	return c, err
+}
+
+// GetChat returns a chat session and all of its messages in chronological order.
+func (s *Store) GetChat(chatID string) (ChatDetail, error) {
+	c, err := LookupChatSummary(s, chatID)
 	if err != nil {
 		return ChatDetail{}, err
 	}
@@ -723,6 +726,23 @@ func (s *Store) ListChatTickets(chatID string) ([]Ticket, error) {
 	}
 
 	return out, nil
+}
+
+// CurrentProviderConversation returns a native session only if it already covers
+// the newest message. Check both in one snapshot, using GetChat's ordering.
+func CurrentProviderConversation(s *Store, chatID, providerID string) string {
+	var id string
+	err := s.db.QueryRow(
+		`SELECT conversation_id FROM chat_provider_sessions
+		 WHERE chat_id = ? AND provider_id = ? AND last_message_id = (
+		   SELECT id FROM chat_messages WHERE chat_id = ?
+		   ORDER BY created_at DESC, rowid DESC LIMIT 1
+		 )`, chatID, providerID, chatID,
+	).Scan(&id)
+	if err != nil {
+		return "" // No match or unavailable: fall back to normal handoff resolution.
+	}
+	return strings.TrimSpace(id)
 }
 
 // GetChatProviderSession returns the stored native CLI session for a specific provider inside a chat.

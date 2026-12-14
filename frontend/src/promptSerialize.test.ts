@@ -3,7 +3,7 @@ import {
   splitUserTicketMentions,
   type PromptNode,
 } from './promptSerialize.ts';
-import { COMPUTER_USE_TOOL } from './toolMentions.ts';
+import { COMPUTER_USE_TOOL, IMAGE_TOOL } from './toolMentions.ts';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {
   const a = JSON.stringify(actual);
@@ -27,11 +27,11 @@ const chip = (title: string): PromptNode => ({
   dataset: { ticketTitle: title },
   classList: { contains: (c: string) => c === 'ticket-chip' },
 });
-const toolChip = (token = '#Computer Use'): PromptNode => ({
+const toolChip = (tool = COMPUTER_USE_TOOL): PromptNode => ({
   nodeType: 1,
   nodeName: 'SPAN',
-  childNodes: [el('SPAN'), el('SPAN', t(token))],
-  dataset: { toolId: 'computer-use', toolToken: token },
+  childNodes: [t(tool.token)],
+  dataset: { toolId: tool.id, toolToken: tool.token },
   classList: { contains: (c: string) => c === 'tool-chip' },
 });
 const root = (...kids: PromptNode[]): PromptNode => div(...kids);
@@ -69,9 +69,20 @@ eq(
 );
 
 eq(
-  serializePrompt(root(toolChip(), t(' open calculator'))),
-  '#Computer Use open calculator',
-  'tool chip inline',
+  serializePrompt(root(toolChip(IMAGE_TOOL), t(' create a logo '), toolChip(), t(' display it'))),
+  '#Image create a logo #Computer display it',
+  'chips serialize to their own command tokens',
+);
+eq(
+  splitUserTicketMentions('(#IMAGE) #Computer!', []),
+  [
+    { kind: 'text', text: '(' },
+    { kind: 'tool', tool: IMAGE_TOOL, raw: '#IMAGE' },
+    { kind: 'text', text: ') ' },
+    { kind: 'tool', tool: COMPUTER_USE_TOOL, raw: '#Computer' },
+    { kind: 'text', text: '!' },
+  ],
+  'distinguish image and computer chips in a single message',
 );
 eq(
   splitUserTicketMentions('Use #Computer Use for @"Login flow" now', sampleTickets),

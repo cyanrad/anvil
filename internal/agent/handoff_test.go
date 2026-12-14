@@ -134,6 +134,55 @@ func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
 	}
 }
 
+func TestResumeAfterWorkDirChangeOrRewind(t *testing.T) {
+	for _, action := range []string{"workdir", "rewind"} {
+		t.Run(action, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "resume.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			project, err := st.CreateProject(store.CreateProjectInput{Name: "Resume", Folder: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chat, err := st.CreateChat(project.ID, "Resume", "cursor", "auto", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			user, err := st.AppendChatMessage(store.ChatMessageRecord{ChatID: chat.ID, Role: "user", Text: "Keep me"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, err := st.AppendChatMessage(store.ChatMessageRecord{
+				ChatID: chat.ID, Role: "assistant", Text: "Original reply", CreatedAt: user.CreatedAt,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpsertChatProviderSession(chat.ID, "cursor", "old-session", reply.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := store.CurrentProviderConversation(st, chat.ID, "cursor"); got != "old-session" {
+				t.Fatalf("expected latest row at the same timestamp, got %q", got)
+			}
+			if action == "workdir" {
+				dir := t.TempDir()
+				updated, err := st.SetChatWorkDir(chat.ID, dir)
+				if err != nil || updated.WorkDir != dir || updated.Title != chat.Title {
+					t.Fatalf("workdir summary: %+v, %v", updated, err)
+				}
+			} else if err := st.RewindChatMessages(chat.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			id, prefix, _ := resolveProviderHandoff(st, chat.ID, "cursor", "old-session")
+			if id != "" || !strings.Contains(prefix, "Keep me") || strings.Contains(prefix, "Original reply") != (action == "workdir") {
+				t.Fatalf("got session %q and history %q", id, prefix)
+			}
+		})
+	}
+}
+
 func TestBranchHandoffStartsFreshAtUserMessage(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "branch.db"))
 	if err != nil {

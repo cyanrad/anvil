@@ -140,10 +140,26 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
       ticketId: 't-9',
       ticketTitle: 'Old task',
       targetStatus: '',
+      tool: '',
+      reason: '',
       createdAt: '2026-12-11T08:00:00Z',
     },
   ]);
   eq(list.length, 1, 'hydrated 1 pending approval');
+  eq([list[0].action, list[0].tool], ['delete', undefined], 'ticket approval keeps no tool');
+
+  const tools = hydratePendingApprovalNotifications([], [
+    {
+      id: 'ap-tool', chatId: 'c-9', chatTitle: 'Desktop', projectId: 'p-1', projectName: 'Steel',
+      messageId: '', action: 'tool', ticketId: '', ticketTitle: '', targetStatus: '',
+      tool: 'computer', reason: 'Minimize Explorer', createdAt: '2026-12-11T08:00:00Z',
+    },
+  ]);
+  eq(
+    [tools[0].action, tools[0].tool, tools[0].reason, tools[0].ticketTitle],
+    ['tool', 'computer', 'Minimize Explorer', ''],
+    'hydrated tool approval',
+  );
 
   list = enrichChatMetaInNotifications(list, 'c-9', 'Renamed chat', 'Steel');
   eq(list[0].chatTitle, 'Renamed chat', 'chat metadata enriched');
@@ -220,6 +236,24 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   eq(shouldSkipNotification({ ...done, kind: 'error' }, null, chats), false, 'real failure still notifies');
   shouldSkipNotification({ ...request, targetStatus: 'cancelled' }, null, chats);
   eq(shouldSkipNotification(done, null, chats), false, 'cancel request does not mute completion');
+}
+
+// A tool request ends the agent's turn, so it replaces the completion alert and dedupes per tool.
+{
+  const chats = new Set<string>();
+  const request = (approvalId: string, tool: string) =>
+    ({ chatId: 'c1', runId: 'r1', kind: 'approval_request', action: 'tool', approvalId, tool, reason: 'Needs it' }) as const;
+  const done = { chatId: 'c1', runId: 'r1', kind: 'done' } as const;
+
+  eq(shouldSkipNotification(request('a1', 'computer'), 'other', chats), false, 'show background tool request');
+  let list = applyStreamEventToNotifications([], request('a1', 'computer'));
+  eq([list[0].action, list[0].tool, list[0].reason, list[0].ticketTitle], ['tool', 'computer', 'Needs it', ''], 'tool fields');
+  list = applyStreamEventToNotifications(list, request('a2', 'computer'));
+  eq(list.map((n) => n.id), ['a:a2'], 'repeat request for the same tool replaces the old one');
+  list = applyStreamEventToNotifications(list, request('a3', 'image'));
+  eq(list.map((n) => n.id), ['a:a3', 'a:a2'], 'different tools stack');
+  eq(applyStreamEventToNotifications(list, done), list, 'pending tool request suppresses done');
+  eq(shouldSkipNotification(done, null, chats), true, 'done after a tool request is muted');
 }
 
 console.log('notifications tests passed');

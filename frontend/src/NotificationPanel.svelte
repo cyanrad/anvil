@@ -1,6 +1,7 @@
 <script lang="ts">
   import IconButton from './IconButton.svelte';
   import { onMount } from 'svelte';
+  import { approvalHeading, approvalTitle } from './approvals.js';
   import {
     isActionableNotification,
     sortNotificationsForDisplay,
@@ -48,12 +49,6 @@
     if (diffHr < 24) return `${diffHr}h`;
     const diffDay = Math.floor(diffHr / 24);
     return `${diffDay}d`;
-  };
-
-  const approvalHeading = (item: AppNotification): string => {
-    if (item.action === 'delete') return 'DELETE TICKET?';
-    const status = (item.targetStatus ?? '').replace('_', ' ').toUpperCase();
-    return status ? `MOVE TO ${status}?` : 'APPROVE TICKET?';
   };
 
   const contextLabel = (item: AppNotification): string => {
@@ -104,7 +99,7 @@
       <div class="empty-state">
         <span class="empty-title">ALL CLEAR</span>
         <p class="empty-copy">
-          Agent questions, ticket approvals, thread completions, and errors appear here.
+          Agent questions, ticket and tool approvals, thread completions, and errors appear here.
         </p>
       </div>
     {:else}
@@ -146,7 +141,7 @@
               </div>
 
               {#if item.kind === 'approval'}
-                <div class="card-title">{item.ticketTitle || 'Ticket'}</div>
+                <div class="card-title">{approvalTitle(item)}</div>
               {:else if item.kind === 'question'}
                 <div class="card-title">{item.title || 'Agent question'}</div>
                 {#if item.prompt}

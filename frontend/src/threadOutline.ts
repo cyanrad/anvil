@@ -111,8 +111,10 @@ export const applyMessageSummary = <
 export const findActiveOutlineId = (
   positions: readonly { id: string; top: number }[],
   anchorOffset = 72,
+  atBottom = false,
 ): string | null => {
   if (positions.length === 0) return null;
+  if (atBottom) return positions[positions.length - 1].id;
   let active = positions[0].id;
   for (const pos of positions) {
     if (pos.top <= anchorOffset) {

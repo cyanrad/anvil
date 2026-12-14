@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fly } from 'svelte/transition';
+  import { approvalHeading, approvalTitle } from './approvals.js';
   import type { AppNotification } from './notifications.js';
 
   let {
@@ -17,12 +18,6 @@
     onDismissToast: (id: string) => void;
     onHoverChange?: (id: string, hovering: boolean) => void;
   } = $props();
-
-  const approvalHeading = (item: AppNotification): string => {
-    if (item.action === 'delete') return 'DELETE TICKET?';
-    const status = (item.targetStatus ?? '').replace('_', ' ').toUpperCase();
-    return status ? `MOVE TO ${status}?` : 'APPROVE TICKET?';
-  };
 
   const contextLabel = (item: AppNotification): string => {
     const parts = [item.projectName, item.chatTitle].filter((s) => s && s.trim().length > 0);
@@ -77,7 +72,7 @@
               </div>
 
               {#if item.kind === 'approval'}
-                <div class="toast-title">{item.ticketTitle || 'Ticket'}</div>
+                <div class="toast-title">{approvalTitle(item)}</div>
                 <div class="toast-context">{contextLabel(item)}</div>
               {:else if item.kind === 'question'}
                 <div class="toast-title">{item.title || 'Agent question'}</div>

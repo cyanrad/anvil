@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,6 +68,28 @@ func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (Chat
 	if err != nil {
 		return ChatAttachment{}, fmt.Errorf("%w: invalid base64 attachment data", ErrInvalidInput)
 	}
+	return s.saveAttachmentBytes(projectID, filename, data, detectedExt, mimeType)
+}
+
+// SaveGeneratedImage stores a snapshot, not a reference to a mutable provider artifact.
+// Keep this a package function, not a Wails service method.
+func SaveGeneratedImage(s *Store, projectID, filename string, data []byte) (ChatAttachment, error) {
+	if err := s.ensureProjectExists(projectID); err != nil {
+		return ChatAttachment{}, err
+	}
+	mime := http.DetectContentType(data)
+	ext := map[string]string{
+		"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+		"image/gif": ".gif", "image/bmp": ".bmp",
+	}[mime]
+	if ext == "" {
+		return ChatAttachment{}, fmt.Errorf("%w: expected a raster image", ErrInvalidInput)
+	}
+	name := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename)) + ext
+	return s.saveAttachmentBytes(projectID, name, data, ext, mime)
+}
+
+func (s *Store) saveAttachmentBytes(projectID, filename string, data []byte, detectedExt, mimeType string) (ChatAttachment, error) {
 	if len(data) == 0 {
 		return ChatAttachment{}, fmt.Errorf("%w: empty attachment data", ErrInvalidInput)
 	}

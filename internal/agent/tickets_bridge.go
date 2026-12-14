@@ -216,15 +216,19 @@ func (r *Runner) handleTicketByID(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Runner) enqueueApproval(runID, chatID, action, ticketID, ticketTitle, targetStatus string) (store.PendingApproval, error) {
-	approval := store.PendingApproval{
-		ID:           newRunID(),
+	return r.queueApproval(runID, store.PendingApproval{
 		ChatID:       chatID,
 		Action:       action,
 		TicketID:     ticketID,
 		TicketTitle:  ticketTitle,
 		TargetStatus: targetStatus,
-	}
-	if r.store != nil && chatID != "" {
+	})
+}
+
+// queueApproval persists a ticket or tool approval prompt and shows it in the chat and notification center.
+func (r *Runner) queueApproval(runID string, approval store.PendingApproval) (store.PendingApproval, error) {
+	approval.ID = newRunID()
+	if r.store != nil && approval.ChatID != "" {
 		saved, err := r.store.CreatePendingApproval(approval)
 		if err != nil {
 			return store.PendingApproval{}, err
@@ -234,20 +238,23 @@ func (r *Runner) enqueueApproval(runID, chatID, action, ticketID, ticketTitle, t
 
 	r.send(StreamEvent{
 		RunID:        runID,
-		ChatID:       chatID,
+		ChatID:       approval.ChatID,
 		Kind:         "approval_request",
 		ApprovalID:   approval.ID,
 		Action:       approval.Action,
 		TicketID:     approval.TicketID,
 		TicketTitle:  approval.TicketTitle,
 		TargetStatus: approval.TargetStatus,
+		Tool:         approval.Tool,
+		Reason:       approval.Reason,
 	})
 
 	return approval, nil
 }
 
-// ResolveApproval executes (when approved) and deletes a persisted ticket approval prompt.
+// ResolveApproval executes (when approved) and deletes a persisted approval prompt.
 // Works even after the originating run has finished or after an app restart.
+// Approved tool requests are continued by the UI, which owns the chat's run queue.
 func (r *Runner) ResolveApproval(approvalID string, approved bool) error {
 	if r.store == nil || strings.TrimSpace(approvalID) == "" {
 		return nil
@@ -260,7 +267,7 @@ func (r *Runner) ResolveApproval(approvalID string, approved bool) error {
 		return err
 	}
 
-	if approved {
+	if approved && approval.Action != store.ApprovalActionTool {
 		switch approval.Action {
 		case "delete":
 			if err := r.store.DeleteTicket(approval.TicketID); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -297,6 +304,10 @@ func (r *Runner) ResolveApproval(approvalID string, approved bool) error {
 		ChatID:     approval.ChatID,
 		Kind:       "approval_resolved",
 		ApprovalID: approval.ID,
+		Action:     approval.Action,
+		Tool:       approval.Tool,
+		Reason:     approval.Reason,
+		Approved:   approved,
 	})
 	return nil
 }

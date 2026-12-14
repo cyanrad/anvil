@@ -1,5 +1,6 @@
 import type { PendingApprovalItem } from '../bindings/steel/internal/store/models.js';
 import type { AgentStreamEvent } from './agentMeta.ts';
+import { normalizeApprovalAction, sameApprovalRequest, type ApprovalAction } from './approvals.ts';
 
 export type NotificationKind = 'question' | 'approval' | 'done' | 'error';
 export type NotificationTone = 'error' | 'action' | 'done' | 'none';
@@ -25,10 +26,12 @@ export interface AppNotification {
   prompt?: string;
   // Approval fields
   approvalId?: string;
-  action?: 'move' | 'delete';
+  action?: ApprovalAction;
   ticketId?: string;
   ticketTitle?: string;
   targetStatus?: string;
+  tool?: string;
+  reason?: string;
   // Done / error fields
   durationSeconds?: number;
   errorMessage?: string;
@@ -39,7 +42,12 @@ const MAX_PASSIVE_NOTIFICATIONS = 40;
 export const isActionableNotification = (item: AppNotification): boolean =>
   item.kind === 'approval' || item.kind === 'question';
 
-// Home only forwards completion when the queue drains. Remember Done requests
+// A turn that ends by asking to finish a ticket or to enable a tool already has an
+// actionable notification, so its plain "thread done" notification would be noise.
+const supersedesDoneNotification = (n: { action?: string; targetStatus?: string }): boolean =>
+  n.action === 'tool' || (n.action === 'move' && n.targetStatus === 'done');
+
+// Home only forwards completion when the queue drains. Remember such requests
 // until then, even if the user answers them or switches chats before completion.
 export const shouldSkipNotification = (
   ev: AgentStreamEvent,
@@ -49,7 +57,7 @@ export const shouldSkipNotification = (
   if (ev.kind === 'approval_resolved' || ev.kind === 'question_resolved') return false;
   const chatId = ev.chatId?.trim();
   if (!chatId) return false;
-  if (ev.kind === 'approval_request' && ev.approvalId && ev.action === 'move' && ev.targetStatus === 'done') {
+  if (ev.kind === 'approval_request' && ev.approvalId && supersedesDoneNotification(ev)) {
     doneApprovalChats.add(chatId);
   }
   if (ev.kind === 'done' || ev.kind === 'error') {
@@ -77,8 +85,8 @@ const trimPassive = (list: AppNotification[]): AppNotification[] => {
  * Applies one live agent stream event to the global notification feed:
  * - question_request -> adds/updates pending question notification
  * - question_resolved -> removes answered/skipped question notification
- * - approval_request -> adds/replaces pending ticket approval notification
- * - approval_resolved -> removes resolved ticket approval notification
+ * - approval_request -> adds/replaces pending ticket or tool approval notification
+ * - approval_resolved -> removes resolved approval notification
  * - done -> adds thread completed notification
  * - error (excluding user-initiated "Stopped") -> adds thread error notification
  */
@@ -120,8 +128,7 @@ export const applyStreamEventToNotifications = (
 
   if (ev.kind === 'approval_request' && ev.approvalId) {
     const id = `a:${ev.approvalId}`;
-    const action: 'move' | 'delete' = ev.action === 'delete' ? 'delete' : 'move';
-    const targetStatus = ev.targetStatus ?? '';
+    const action = normalizeApprovalAction(ev.action);
     const nextItem: AppNotification = {
       id,
       kind: 'approval',
@@ -133,19 +140,19 @@ export const applyStreamEventToNotifications = (
       approvalId: ev.approvalId,
       action,
       ticketId: ev.ticketId ?? '',
-      ticketTitle: ev.ticketTitle ?? 'Ticket',
-      targetStatus,
+      ticketTitle: ev.ticketTitle ?? (action === 'tool' ? '' : 'Ticket'),
+      targetStatus: ev.targetStatus ?? '',
+      tool: ev.tool,
+      reason: ev.reason,
     };
-    // Deduplicate identical pending ticket requests (matches Store.CreatePendingApproval semantics).
+    // Deduplicate identical pending requests (matches Store.CreatePendingApproval semantics).
     const filtered = list.filter(
       (n) =>
         n.id !== id &&
         !(
           n.kind === 'approval' &&
           n.chatId === chatId &&
-          n.ticketId === nextItem.ticketId &&
-          n.action === action &&
-          (n.targetStatus ?? '') === targetStatus
+          sameApprovalRequest(n, nextItem)
         ),
     );
     return trimPassive([nextItem, ...filtered]);
@@ -160,7 +167,7 @@ export const applyStreamEventToNotifications = (
   if (ev.kind === 'done' && chatId) {
     // Also cover unresolved approvals restored from storage or earlier turns.
     if (meta.hasQueuedMessages || list.some((n) =>
-      n.chatId === chatId && n.kind === 'approval' && n.action === 'move' && n.targetStatus === 'done'
+      n.chatId === chatId && n.kind === 'approval' && supersedesDoneNotification(n)
     )) {
       return [...list];
     }
@@ -200,7 +207,7 @@ export const applyStreamEventToNotifications = (
   return [...list];
 };
 
-/** Merges persisted unanswered ticket approvals from SQLite into the notification list. */
+/** Merges persisted unanswered ticket and tool approvals from SQLite into the notification list. */
 export const hydratePendingApprovalNotifications = (
   list: readonly AppNotification[],
   items: readonly PendingApprovalItem[],
@@ -220,10 +227,12 @@ export const hydratePendingApprovalNotifications = (
       createdAt: Number.isFinite(parsedTs) ? parsedTs : Date.now(),
       read: false,
       approvalId: item.id,
-      action: item.action === 'delete' ? 'delete' : 'move',
+      action: normalizeApprovalAction(item.action),
       ticketId: item.ticketId,
-      ticketTitle: item.ticketTitle || 'Ticket',
+      ticketTitle: item.ticketTitle || (item.action === 'tool' ? '' : 'Ticket'),
       targetStatus: item.targetStatus || '',
+      tool: item.tool || undefined,
+      reason: item.reason || undefined,
     });
   }
   if (additions.length === 0) return [...list];

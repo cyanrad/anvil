@@ -76,6 +76,7 @@ type timeline struct {
 	// open is the index of the text/thinking part still receiving deltas, or -1.
 	open     int
 	openStep int
+	openText strings.Builder
 	nextID   int
 }
 
@@ -102,8 +103,12 @@ func (t *timeline) appendDelta(kind string, stepIndex int, delta string) string 
 		t.parts = append(t.parts, MessagePart{ID: fmt.Sprintf("p%d", t.nextID), Kind: kind})
 		t.open = len(t.parts) - 1
 		t.openStep = stepIndex
+		t.openText.Reset()
 	}
-	t.parts[t.open].Text += delta
+	// String exposes the current prefix without copying it. Later writes only
+	// append, so checkpoint strings stay valid even after the next block starts.
+	t.openText.WriteString(delta)
+	t.parts[t.open].Text = t.openText.String()
 	return t.parts[t.open].ID
 }
 

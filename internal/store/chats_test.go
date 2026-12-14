@@ -242,6 +242,10 @@ func TestUpdateChatMessageCheckpointsInPlace(t *testing.T) {
 		t.Fatalf("AppendChatMessage: %v", err)
 	}
 	parts := `[{"id":"p1","kind":"text","text":"partial"}]`
+	images := `[{"id":"image-1","url":"/chat-assets/example/render.png"}]`
+	if err := st.UpdateChatMessage(ChatMessageRecord{ID: placeholder.ID, AttachmentsJSON: images}); err != nil {
+		t.Fatalf("checkpoint image: %v", err)
+	}
 	if err := st.UpdateChatMessage(ChatMessageRecord{ID: placeholder.ID, Text: "final", PartsJSON: parts, DurationSeconds: 1.5}); err != nil {
 		t.Fatalf("UpdateChatMessage: %v", err)
 	}
@@ -257,7 +261,7 @@ func TestUpdateChatMessageCheckpointsInPlace(t *testing.T) {
 		t.Fatalf("expected the checkpoint to update in place, got %d messages", len(detail.Messages))
 	}
 	m := detail.Messages[0]
-	if m.Text != "final" || m.PartsJSON != parts || m.Error != "" || m.DurationSeconds != 1.5 {
+	if m.Text != "final" || m.PartsJSON != parts || m.AttachmentsJSON != images || m.Error != "" || m.DurationSeconds != 1.5 {
 		t.Fatalf("unexpected checkpointed message: %+v", m)
 	}
 }

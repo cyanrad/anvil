@@ -1,17 +1,88 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { ThreadOutlineItem } from './threadOutline.js';
 
   let {
+    sessionKey = '',
     items,
     activeMessageId = null,
     onJump,
   }: {
+    sessionKey?: string;
     items: ThreadOutlineItem[];
     activeMessageId?: string | null;
     onJump: (messageId: string) => void;
   } = $props();
 
   let open = $state(true);
+  let listEl: HTMLUListElement | undefined = $state();
+  let lastSessionKey: string | null = null;
+  let lastCount = 0;
+
+  const scrollListToBottom = (): void => {
+    if (!listEl) return;
+    listEl.scrollTop = listEl.scrollHeight;
+  };
+
+  const keepActiveVisible = (messageId: string): void => {
+    if (!listEl || !messageId) return;
+    const rows = listEl.querySelectorAll<HTMLElement>('.etched-item[data-outline-id]');
+    let target: HTMLElement | null = null;
+    for (const row of rows) {
+      if (row.dataset.outlineId === messageId) {
+        target = row;
+        break;
+      }
+    }
+    if (!target) return;
+    const listRect = listEl.getBoundingClientRect();
+    const itemRect = target.getBoundingClientRect();
+    const pad = 12;
+    if (itemRect.bottom > listRect.bottom - pad) {
+      listEl.scrollTop += itemRect.bottom - (listRect.bottom - pad);
+    } else if (itemRect.top < listRect.top + pad) {
+      listEl.scrollTop -= listRect.top + pad - itemRect.top;
+    }
+  };
+
+  // Auto-scroll long outline lists to the bottom on open/thread switch and when new turns arrive.
+  $effect(() => {
+    const key = sessionKey;
+    const count = items.length;
+    const el = listEl;
+    if (!el || count === 0) {
+      lastCount = count;
+      return;
+    }
+    const switched = key !== lastSessionKey;
+    const grew = count > lastCount;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+    const latestId = items[count - 1]?.messageId ?? null;
+    lastSessionKey = key;
+    lastCount = count;
+
+    if (switched || (grew && (nearBottom || activeMessageId === latestId))) {
+      void tick().then(() => {
+        scrollListToBottom();
+        requestAnimationFrame(scrollListToBottom);
+      });
+    }
+  });
+
+  // Keep the active message bullet scrolled into view inside the rail as the user scrolls the chat.
+  $effect(() => {
+    const activeId = activeMessageId;
+    const isOpen = open;
+    if (!isOpen || !activeId || !listEl) return;
+    const latestId = items[items.length - 1]?.messageId ?? null;
+    void tick().then(() => {
+      if (activeId === latestId) {
+        scrollListToBottom();
+      } else {
+        keepActiveVisible(activeId);
+      }
+    });
+  });
 </script>
 
 {#if items.length > 0}
@@ -43,7 +114,7 @@
 
     <div class="etched-rail-body" inert={!open} aria-hidden={!open}>
       <div class="etched-rail-body-inner">
-        <ul class="etched-list">
+        <ul class="etched-list" bind:this={listEl}>
           {#each items as item, idx (item.messageId)}
             {@const isActive = item.messageId === activeMessageId}
             <li class="etched-row">
@@ -51,6 +122,7 @@
                 type="button"
                 class="etched-item"
                 class:selected={isActive}
+                data-outline-id={item.messageId}
                 style="--i: {Math.min(idx, 10)}"
                 title={item.fullText}
                 onclick={() => onJump(item.messageId)}

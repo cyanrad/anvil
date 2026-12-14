@@ -255,10 +255,12 @@ type PendingApproval struct {
 	ID           string `json:"id"`
 	ChatID       string `json:"chatId"`
 	MessageID    string `json:"messageId"`
-	Action       string `json:"action"` // "move" | "delete"
+	Action       string `json:"action"` // "move" | "delete" | "tool"
 	TicketID     string `json:"ticketId"`
 	TicketTitle  string `json:"ticketTitle"`
 	TargetStatus string `json:"targetStatus"` // "done" | "cancelled" | ""
+	Tool         string `json:"tool"`         // "computer" | "image" for action "tool"
+	Reason       string `json:"reason"`       // why the agent asked for the tool
 	CreatedAt    string `json:"createdAt"`
 }
 
@@ -271,10 +273,12 @@ type PendingApprovalItem struct {
 	ProjectID    string `json:"projectId"`
 	ProjectName  string `json:"projectName"`
 	MessageID    string `json:"messageId"`
-	Action       string `json:"action"` // "move" | "delete"
+	Action       string `json:"action"` // "move" | "delete" | "tool"
 	TicketID     string `json:"ticketId"`
 	TicketTitle  string `json:"ticketTitle"`
 	TargetStatus string `json:"targetStatus"` // "done" | "cancelled" | ""
+	Tool         string `json:"tool"`
+	Reason       string `json:"reason"`
 	CreatedAt    string `json:"createdAt"`
 }
 

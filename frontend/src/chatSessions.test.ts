@@ -75,6 +75,26 @@ sessions['chat-b'] = applyEventToSession(sessions['chat-b'], {
 eq(sessions['chat-a'].messages[0].text, 'hello A', 'chat-a text updated');
 eq(sessions['chat-b'].messages[0].text, 'hello B', 'chat-b text updated');
 
+// Image events use the same run routing and terminal lifecycle as streamed text.
+const generating = applyEventToSession(mkSession({}), { runId: 'run-a', kind: 'image_generation' }).session;
+eq(generating.messages[0].generatingImage, true, 'show placeholder while generating');
+const images = [{ id: 'preview', name: 'art.png', fileName: 'art.png', mimeType: 'image/png', url: '/chat-assets/proj-1/art.png' }];
+eq(applyEventToSession(generating, {
+  runId: 'run-b', kind: 'image_generation', images,
+}).session.messages[0].attachments, undefined, 'ignore another run’s image');
+const rendered = applyEventToSession(generating, { runId: 'run-a', kind: 'image_generation', images }).session;
+eq(rendered.messages[0].generatingImage, false, 'preview replaces placeholder before turn finishes');
+const secondImage = applyEventToSession(rendered, { runId: 'run-a', kind: 'image_generation' }).session;
+eq(secondImage.messages[0].attachments, images, 'keep earlier images visible during another generation');
+eq(secondImage.messages[0].generatingImage, true, 'second generation adds another loading slot');
+eq(applyEventToSession(rendered, {
+  runId: 'run-a', kind: 'done', delta: 'Saved.',
+}).session.messages[0].attachments, images, 'final text preserves the preview');
+for (const kind of ['done', 'error'] as const) {
+  const ended = applyEventToSession(generating, { runId: 'run-a', kind, error: 'Stopped' });
+  eq(ended.session.messages[0].generatingImage, false, `stop placeholder on ${kind} without an image`);
+}
+
 // Background chat auto-dequeues its next queued message when done.
 sessions['chat-a'] = {
   ...sessions['chat-a'],
@@ -118,6 +138,31 @@ sessions['chat-b'] = applyEventToSession(sessions['chat-b'], {
 eq(sessions['chat-b'].pendingApprovals.length, 1, 'approval attached to chat-b');
 sessions = dismissApprovalInSessions(sessions, 'app-9');
 eq(sessions['chat-b'].pendingApprovals.length, 0, 'approval dismissed on answer');
+
+// Tool approvals need a tool instead of a ticket and dedupe per tool.
+const toolRequest = (approvalId: string, tool?: string) =>
+  applyEventToSession(sessions['chat-b'], {
+    runId: 'run-b',
+    chatId: 'chat-b',
+    kind: 'approval_request',
+    approvalId,
+    action: 'tool',
+    tool,
+    reason: 'Minimize Explorer',
+  }).session;
+eq(toolRequest('tool-0').pendingApprovals.length, 0, 'tool approval without a tool is ignored');
+sessions['chat-b'] = toolRequest('tool-1', 'computer');
+sessions['chat-b'] = toolRequest('tool-2', 'computer');
+sessions['chat-b'] = toolRequest('tool-3', 'image');
+eq(
+  sessions['chat-b'].pendingApprovals.map((a) => [a.approvalId, a.action, a.tool, a.reason, a.ticketTitle]),
+  [
+    ['tool-2', 'tool', 'computer', 'Minimize Explorer', ''],
+    ['tool-3', 'tool', 'image', 'Minimize Explorer', ''],
+  ],
+  'tool approvals attach once per tool',
+);
+sessions = dismissApprovalInSessions(dismissApprovalInSessions(sessions, 'tool-2'), 'tool-3');
 
 // Early event for a starting session buffers until activeRunId resolves.
 sessions['pending-1'] = mkSession({

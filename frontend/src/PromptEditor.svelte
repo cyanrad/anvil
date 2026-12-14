@@ -4,10 +4,9 @@
   import { STATUS_COLUMNS } from './taskMeta.js';
   import { findMentionTrigger, mentionCandidates } from './ticketMentions.js';
   import {
-    findHashToolById,
     findHashToolTrigger,
-    HASH_TOOL_PATTERN,
     hashToolCandidates,
+    splitHashToolSegments,
     type HashToolOption,
   } from './toolMentions.js';
   import {
@@ -19,6 +18,7 @@
 
   let {
     tickets,
+    supportsImageGeneration = false,
     text = $bindable(''),
     ticketIds = $bindable([]),
     rows = 7,
@@ -31,6 +31,7 @@
     onAttachImages,
   }: {
     tickets: Ticket[];
+    supportsImageGeneration?: boolean;
     text?: string;
     ticketIds?: string[];
     rows?: number;
@@ -65,7 +66,7 @@
     mention?.kind === 'ticket' ? mentionCandidates(tickets, mention.query) : [],
   );
   const toolCandidates = $derived(
-    mention?.kind === 'tool' ? hashToolCandidates(mention.query) : [],
+    mention?.kind === 'tool' ? hashToolCandidates(mention.query, supportsImageGeneration) : [],
   );
   const candidateCount = $derived(
     mention?.kind === 'tool' ? toolCandidates.length : ticketCandidates.length,
@@ -128,15 +129,8 @@
     span.contentEditable = 'false';
     span.dataset.toolId = tool.id;
     span.dataset.toolToken = tool.token;
-    span.style.setProperty('--tool-color', tool.accentColor);
-    span.style.setProperty('--tool-glow', tool.accentGlow);
     span.title = `${tool.token} - ${tool.description}`;
-    const dot = document.createElement('span');
-    dot.className = 'tool-chip-dot';
-    const label = document.createElement('span');
-    label.className = 'tool-chip-label';
-    label.textContent = tool.token;
-    span.append(dot, label);
+    span.textContent = tool.token;
     return span;
   };
 
@@ -233,16 +227,9 @@
     const chip = editorEl.querySelector<HTMLElement>(`[data-nonce="${nonce}"]`);
     if (!chip) return null;
     delete chip.dataset.nonce;
-    if (chip.classList.contains(TOOL_CHIP_CLASS)) {
-      const tool = findHashToolById(chip.dataset.toolId);
-      if (tool) {
-        chip.style.setProperty('--tool-color', tool.accentColor);
-        chip.style.setProperty('--tool-glow', tool.accentGlow);
-        chip.title = `${tool.token} - ${tool.description}`;
-      }
-      return chip;
+    if (chip.classList.contains(CHIP_CLASS)) {
+      paintChip(chip, tickets.find((t) => t.id === chip.dataset.ticketId));
     }
-    paintChip(chip, tickets.find((t) => t.id === chip.dataset.ticketId));
     return chip;
   };
 
@@ -518,23 +505,8 @@
   };
 
   const appendLineWithToolChips = (container: HTMLElement, line: string): void => {
-    const pattern = new RegExp(HASH_TOOL_PATTERN.source, 'gi');
-    let last = 0;
-    let match: RegExpExecArray | null;
-    const tool = findHashToolById('computer-use');
-    while ((match = pattern.exec(line)) !== null) {
-      if (match.index > last) {
-        container.append(document.createTextNode(line.slice(last, match.index)));
-      }
-      if (tool) {
-        container.append(createToolChip(tool));
-      } else {
-        container.append(document.createTextNode(match[0]));
-      }
-      last = match.index + match[0].length;
-    }
-    if (last < line.length) {
-      container.append(document.createTextNode(line.slice(last)));
+    for (const segment of splitHashToolSegments(line)) {
+      container.append(segment.kind === 'tool' ? createToolChip(segment.tool) : segment.text);
     }
   };
 
@@ -617,9 +589,8 @@
           <button
             id="ticket-mention-{i}"
             type="button"
-            class="menu-item menu-item-tool"
+            class="menu-item"
             class:active={i === activeIndex}
-            style="--st-color: {tool.accentColor}; --st-glow: {tool.accentGlow}"
             role="option"
             aria-selected={i === activeIndex}
             tabindex="-1"
@@ -628,7 +599,6 @@
             onmousemove={() => (activeIndex = i)}
             onclick={() => selectToolCandidate(tool)}
           >
-            <span class="item-dot" aria-hidden="true"></span>
             <span class="item-tool-copy">
               <span class="item-title">{tool.token}</span>
               <span class="item-desc">{tool.description}</span>
@@ -768,7 +738,7 @@
     max-width: min(260px, 100%);
     height: 20px;
     margin: 1.6px 0;
-    padding: 0 8px 0 7px;
+    padding: 0 8px;
     vertical-align: top;
     border-radius: 6px;
     background: #1c1c20;
@@ -785,17 +755,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     cursor: default;
-  }
-
-  .prompt-editor :global(.tool-chip .tool-chip-dot) {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 6px;
-    vertical-align: 1px;
-    border-radius: 50%;
-    background: var(--tool-color, #60a5fa);
-    box-shadow: 0 0 5px var(--tool-glow, rgba(96, 165, 250, 0.45));
   }
 
   .prompt-editor::-webkit-scrollbar {
@@ -910,15 +869,6 @@
     flex: 0 0 auto;
     font-size: 11px;
     color: #52525b;
-  }
-
-  .menu-item-tool {
-    align-items: flex-start;
-    padding: 7px 8px;
-  }
-
-  .menu-item-tool .item-dot {
-    margin-top: 5px;
   }
 
   .item-tool-copy {

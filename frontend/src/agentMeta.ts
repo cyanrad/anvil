@@ -1,3 +1,5 @@
+import type { ChatAttachment } from '../bindings/steel/internal/store/models.js';
+
 export interface VisualMeta {
   label: string;
   color: string;
@@ -48,6 +50,7 @@ export interface AgentStreamEvent {
     | 'text'
     | 'tool_start'
     | 'tool_done'
+    | 'image_generation'
     | 'checklist'
     | 'question_request'
     | 'question_resolved'
@@ -68,13 +71,20 @@ export interface AgentStreamEvent {
   toolName?: string;
   toolSummary?: string;
   toolOutput?: string;
+  images?: ChatAttachment[];
   durationSeconds?: number;
   error?: string;
   approvalId?: string;
-  action?: 'move' | 'delete' | 'active' | 'idle';
+  action?: 'move' | 'delete' | 'tool' | 'active' | 'idle';
   ticketId?: string;
   ticketTitle?: string;
   targetStatus?: string;
+  /** Tool approvals: requested capability ("computer" | "image"). */
+  tool?: string;
+  /** Tool approvals: the agent's one-line reason. */
+  reason?: string;
+  /** approval_resolved: true when the user accepted. */
+  approved?: boolean;
   checklist?: ChecklistBlock;
   question?: QuestionBlock;
 }

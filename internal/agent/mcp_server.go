@@ -237,7 +237,7 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 		if callCtx.computerOnly {
 			tools = computerUseMCPTools()
 		} else {
-			tools = steelMCPTools()
+			tools = append(steelMCPTools(), requestToolMCPTool())
 			if callCtx.computerUse {
 				tools = append(tools, computerUseMCPTools()...)
 			}
@@ -688,6 +688,10 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 
 	if isComputerUseToolName(name) {
 		return r.executeComputerTool(ctx, name, rawArgs, callCtx)
+	}
+
+	if name == "request_tool" {
+		return r.executeRequestTool(rawArgs, callCtx)
 	}
 
 	if name == "ask_user" {
@@ -1413,13 +1417,13 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		lockInfo := r.coordinator.FileLockInfo(projectID, r.projectFolderFor(projectID), page.FilePath)
 		return mcpJSONResult(map[string]any{
-			"filePath":  page.FilePath,
-			"entries":   page.Entries,
-			"total":     page.Total,
-			"limit":     page.Limit,
-			"offset":    page.Offset,
-			"hasMore":   page.HasMore,
-			"lock":      lockInfo,
+			"filePath": page.FilePath,
+			"entries":  page.Entries,
+			"total":    page.Total,
+			"limit":    page.Limit,
+			"offset":   page.Offset,
+			"hasMore":  page.HasMore,
+			"lock":     lockInfo,
 		})
 
 	case "write_file_context":

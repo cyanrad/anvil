@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,9 +57,10 @@ type ModelOption struct {
 
 // ProviderOption describes a CLI agent provider and its available models.
 type ProviderOption struct {
-	ID     string        `json:"id"`
-	Name   string        `json:"name"`
-	Models []ModelOption `json:"models"`
+	ID                      string        `json:"id"`
+	Name                    string        `json:"name"`
+	Models                  []ModelOption `json:"models"`
+	SupportsImageGeneration bool          `json:"supportsImageGeneration,omitempty"`
 }
 
 // StartedRun identifies a newly launched streaming turn and its persisted chat session.
@@ -85,18 +87,24 @@ type StreamEvent struct {
 	DurationSeconds float64         `json:"durationSeconds,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	ApprovalID      string          `json:"approvalId,omitempty"`
-	Action          string          `json:"action,omitempty"` // "move" | "delete"
+	Action          string          `json:"action,omitempty"` // "move" | "delete" | "tool"
 	TicketID        string          `json:"ticketId,omitempty"`
 	TicketTitle     string          `json:"ticketTitle,omitempty"`
 	TargetStatus    string          `json:"targetStatus,omitempty"`
+	Tool            string          `json:"tool,omitempty"`     // tool approvals: "computer" | "image"
+	Reason          string          `json:"reason,omitempty"`   // tool approvals: why the agent needs it
+	Approved        bool            `json:"approved,omitempty"` // approval_resolved: the user accepted
 	Checklist       *ChecklistBlock `json:"checklist,omitempty"`
 	Question        *QuestionBlock  `json:"question,omitempty"`
+
+	Images []store.ChatAttachment `json:"images,omitempty"` // image_generation: empty while waiting, then saved previews
 }
 
 type activeRun struct {
 	cancel     context.CancelFunc
 	pid        int
 	chatID     string
+	tools      runTools
 	tl         *timeline
 	checkpoint func(force bool)
 	diagram    *diagramWatch
@@ -192,7 +200,7 @@ func (r *Runner) send(ev StreamEvent) {
 
 // ListProviders returns the configured agent providers, models, and verified effort levels.
 func (r *Runner) ListProviders() []ProviderOption {
-	return []ProviderOption{
+	providers := []ProviderOption{
 		{
 			ID:   "gemini",
 			Name: "Gemini",
@@ -290,6 +298,20 @@ func (r *Runner) ListProviders() []ProviderOption {
 			},
 		},
 	}
+	for i := range providers {
+		providers[i].SupportsImageGeneration = nativeImageTools[providers[i].ID] != ""
+	}
+	return providers
+}
+
+var quotedTicketRE = regexp.MustCompile(`@"[^"\r\n]+"`)
+
+// A ticket title is data, not a request to activate tools named in it.
+func matchesPromptCommand(prompt string, command *regexp.Regexp) bool {
+	if strings.Contains(prompt, `@"`) {
+		prompt = quotedTicketRE.ReplaceAllString(prompt, "@")
+	}
+	return command.MatchString(prompt)
 }
 
 // cursorModelPrefixes maps Cursor model IDs to the CLI slug prefix; the effort level is appended as "-<effort>".
@@ -473,15 +495,14 @@ func (r *Runner) StartProjectPrompt(
 		if effectiveWorkDir != "" && !strings.EqualFold(filepath.Clean(effectiveWorkDir), filepath.Clean(project.Folder)) {
 			_, _ = r.store.SetChatWorkDir(activeChatID, effectiveWorkDir)
 		}
-	} else {
-		if detail, err := r.store.GetChat(activeChatID); err == nil {
-			activeChatTitle = detail.Chat.Title
-			if effectiveWorkDir == "" && strings.TrimSpace(detail.Chat.WorkDir) != "" {
-				effectiveWorkDir = strings.TrimSpace(detail.Chat.WorkDir)
-			} else if effectiveWorkDir != "" && !strings.EqualFold(strings.TrimSpace(detail.Chat.WorkDir), effectiveWorkDir) {
-				_, _ = r.store.SetChatWorkDir(activeChatID, effectiveWorkDir)
-				conversationID = ""
-			}
+	} else if chat, err := store.LookupChatSummary(r.store, activeChatID); err == nil {
+		activeChatTitle = chat.Title
+		savedWorkDir := strings.TrimSpace(chat.WorkDir)
+		if effectiveWorkDir == "" {
+			effectiveWorkDir = savedWorkDir
+		} else if !strings.EqualFold(savedWorkDir, effectiveWorkDir) {
+			_, _ = r.store.SetChatWorkDir(activeChatID, effectiveWorkDir)
+			conversationID = ""
 		}
 	}
 
@@ -564,8 +585,17 @@ func (r *Runner) StartProjectPrompt(
 		cancel()
 		return StartedRun{}, err
 	}
+	imagePrefix := buildImageGenerationPromptPrefix(providerID, trimmed)
+	imageStarted := time.Now()
+	tools := runTools{providerID: providerID, computer: useComputer, image: imagePrefix != ""}
+	toolAccessPrefix := ""
+	if bridgeURL != "" {
+		toolAccessPrefix = buildToolAccessPromptPrefix(tools)
+	}
 	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, tickets, bridgeURL, runID, siblings...) +
 		computerPrefix +
+		imagePrefix +
+		toolAccessPrefix +
 		watch.instructions() +
 		buildGlobalAgentsPrefix(r.store.DataDir()) +
 		buildProjectContextPrefix(r.store, project.ID) +
@@ -682,7 +712,7 @@ func (r *Runner) StartProjectPrompt(
 	}
 
 	r.mu.Lock()
-	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tl: parts, diagram: watch}
+	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tools: tools, tl: parts, diagram: watch}
 	r.mu.Unlock()
 	r.coordinator.RegisterRun(runID, activeChatID, activeChatTitle, project.ID, effectiveWorkDir, providerID, modelDisplayName, ticketIDs)
 
@@ -733,6 +763,7 @@ func (r *Runner) StartProjectPrompt(
 		var sawError bool
 		var streamErr string
 		var rawLines []string
+		var generatedJSON string
 
 		writeAssistant := func(text, errMsg string) {
 			partsJSON := "[]"
@@ -745,6 +776,7 @@ func (r *Runner) StartProjectPrompt(
 				Role:            "assistant",
 				Text:            text,
 				PartsJSON:       partsJSON,
+				AttachmentsJSON: generatedJSON,
 				ProviderID:      providerID,
 				ModelName:       modelDisplayName,
 				Effort:          string(effort),
@@ -799,6 +831,40 @@ func (r *Runner) StartProjectPrompt(
 			_ = r.store.UpsertChatProviderSession(activeChatID, providerID, finalConvID, assistantMsgID)
 		}
 
+		var collector *imageCollector
+		var generated []store.ChatAttachment
+		var waitingForImage bool
+		startImages := func() {
+			if collector == nil {
+				collector = newImageCollector(providerID, effectiveWorkDir, imageStarted)
+			}
+			if !waitingForImage {
+				waitingForImage = true
+				r.send(StreamEvent{RunID: runID, ChatID: activeChatID, Kind: "image_generation"})
+			}
+		}
+		publishImages := func(output string) {
+			if collector == nil || output == "" {
+				return
+			}
+			images := collector.collect(r.store, project.ID, output)
+			if len(images) == 0 {
+				return
+			}
+			generated = append(generated, images...)
+			waitingForImage = false
+			data, _ := json.Marshal(generated)
+			runStateMu.Lock()
+			generatedJSON = string(data)
+			runStateMu.Unlock()
+			checkpoint(true)
+			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, Kind: "image_generation", Images: generated})
+		}
+		if imagePrefix != "" {
+			startImages()
+		}
+
+		imageSteps := make(map[int]bool)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
@@ -839,6 +905,10 @@ func (r *Runner) StartProjectPrompt(
 					runStateMu.Unlock()
 					r.send(ev)
 				case "tool_start":
+					if nativeImageTools[providerID] != "" && isImageTool(ev.ToolName, ev.ToolSummary) {
+						imageSteps[ev.StepIndex] = true
+						startImages()
+					}
 					ev.PartID = toolPartID(ev.StepIndex)
 					r.coordinator.RecordToolActivity(runID, ev.ToolName, ev.ToolSummary)
 					parts.upsertTool(ToolCall{
@@ -849,6 +919,14 @@ func (r *Runner) StartProjectPrompt(
 					})
 					r.send(ev)
 				case "tool_done":
+					// Some subagent completions omit the name and parameters seen at start.
+					if imageSteps[ev.StepIndex] || (nativeImageTools[providerID] != "" && isImageTool(ev.ToolName, ev.ToolSummary)) {
+						delete(imageSteps, ev.StepIndex)
+						if collector == nil {
+							startImages()
+						}
+						publishImages(ev.ToolOutput)
+					}
 					if ev.ToolName == "" && !parts.hasTool(ev.StepIndex) {
 						// Completion for a suppressed rich-rendered tool (e.g. checklist or ask_user).
 						continue
@@ -902,6 +980,11 @@ func (r *Runner) StartProjectPrompt(
 		ar.pid = 0
 		r.active[runID] = ar
 		r.mu.Unlock()
+		if finalResponse != "" {
+			publishImages(finalResponse)
+		} else {
+			publishImages(streamedText.String())
+		}
 		reviewErr := r.finishDiagramReview(runCtx, watch, titleModel{providerID, cliModel, effort})
 		if runCtx.Err() != nil {
 			saveAssistant(strings.TrimSpace(streamedText.String()), "Stopped")
@@ -1296,6 +1379,9 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 				}
 				if err := json.Unmarshal(raw, &fn); err == nil {
 					ev.ToolName = fn.Name
+					if kind == "tool_done" && isImageTool(fn.Name, "") {
+						ev.ToolOutput = cursorImageOutput(payload.Result)
+					}
 					var args map[string]any
 					_ = json.Unmarshal([]byte(fn.Arguments), &args)
 					if isSteelAskUserToolName(fn.Name) || isSteelChecklistToolName(fn.Name) {
@@ -1396,7 +1482,11 @@ func parseCursorStreamLineWithStatus(runID, line string) (StreamEvent, bool, boo
 			ev.ToolName = toolName
 			ev.ToolSummary = summarizeToolParams(payload.Args)
 			if kind == "tool_done" {
-				ev.ToolOutput = cursorToolOutput(payload.Result)
+				if isImageTool(toolName, "") {
+					ev.ToolOutput = cursorImageOutput(payload.Result)
+				} else {
+					ev.ToolOutput = cursorToolOutput(payload.Result)
+				}
 			}
 			break
 		}
@@ -1708,6 +1798,13 @@ func parseStreamLineWithStatus(runID, line string) (StreamEvent, bool, bool) {
 				}
 				params = su.ToolInfo.Parameters
 				summary = summarizeToolParams(params)
+				if name == "invoke_subagent" {
+					for _, value := range params {
+						if value == "image-generator" {
+							summary = "image-generator"
+						}
+					}
+				}
 				output = strings.TrimSpace(su.ToolInfo.Output)
 			}
 			if isSteelRichMCPCall(name, params) {

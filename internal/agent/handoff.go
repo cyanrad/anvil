@@ -24,6 +24,10 @@ func resolveProviderHandoff(st *store.Store, chatID, providerID, fallbackConvID 
 		return strings.TrimSpace(fallbackConvID), "", ""
 	}
 
+	if cid := store.CurrentProviderConversation(st, chatID, providerID); cid != "" {
+		return cid, "", ""
+	}
+
 	detail, err := st.GetChat(chatID)
 	if err != nil {
 		return strings.TrimSpace(fallbackConvID), "", ""

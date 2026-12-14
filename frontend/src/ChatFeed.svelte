@@ -27,6 +27,7 @@
     type TabularDataset,
   } from './tabular.js';
   import { effortMeta, providerMeta } from './agentMeta.js';
+  import { approvalHeading, approvalTitle, type ChatApproval } from './approvals.js';
   import { extractAssistantCopyText } from './chatActions.js';
   import { resolveAutoStickOnScroll } from './chatScroll.js';
   import type { ChatMessagePart, ChatToolCall } from './chatTimeline.js';
@@ -39,6 +40,7 @@
     toggleChecklistOpen,
   } from './checklistState.js';
   import FindBar from './FindBar.svelte';
+  import GeneratedImage from './GeneratedImage.svelte';
   import { renderMarkdown } from './markdown.js';
   import { splitUserTicketMentions } from './promptSerialize.js';
   import QuestionCard from './QuestionCard.svelte';
@@ -72,14 +74,6 @@
     effort: EffortLevel;
   }
 
-  export interface ChatApproval {
-    approvalId: string;
-    action: 'move' | 'delete';
-    ticketId: string;
-    ticketTitle: string;
-    targetStatus?: string;
-  }
-
   export interface ChatMessage {
     id: string;
     persistedId?: string;
@@ -87,6 +81,7 @@
     text: string;
     summary?: string;
     attachments?: ChatAttachment[];
+    generatingImage?: boolean;
     parts?: ChatMessagePart[];
     providerId?: string;
     modelName?: string;
@@ -665,6 +660,7 @@
     autoStick = true;
     jumpingToBottom = false;
     switchingThread = true;
+    lastReportedActiveMsgId = null;
     void tick().then(() => {
       scrollToBottomNow();
       requestAnimationFrame(() => {
@@ -731,7 +727,8 @@
       if (!id) continue;
       positions.push({ id, top: node.getBoundingClientRect().top - containerRect.top });
     }
-    const nextActive = findActiveOutlineId(positions, 72);
+    const atBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 24;
+    const nextActive = findActiveOutlineId(positions, 72, atBottom);
     if (nextActive !== lastReportedActiveMsgId) {
       lastReportedActiveMsgId = nextActive;
       onActiveUserMessageChange(nextActive);
@@ -832,7 +829,10 @@
     const _track = `${sessionKey}:${messages.length}:${approvals.length}:${last?.id ?? ''}:${last?.text.length ?? 0}:${last?.parts?.length ?? 0}:${lastPart?.text?.length ?? 0}:${lastPart?.tool?.output?.length ?? 0}:${checklistSig}:${questionSig}:${last?.streaming ?? false}`;
     void _track;
     if (autoStick && scrollEl) {
-      void tick().then(scrollToBottomNow);
+      void tick().then(() => {
+        scrollToBottomNow();
+        scheduleScrollSpy();
+      });
     }
     if (findOpen && findQuery) {
       void refreshThreadFind(false, false);
@@ -865,6 +865,28 @@
   }}
 />
 
+{#snippet copyIcon(copied: boolean)}
+  {#if copied}
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path class="groove" d="M3.5 8.5L6.5 11.5L12.5 4.75" />
+      <path class="leds leds-check" d="M3.5 8.5L6.5 11.5L12.5 4.75" />
+    </svg>
+  {:else}
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect class="groove" x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path
+        class="groove"
+        d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5"
+      />
+      <rect class="leds leds-copy-front" x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path
+        class="leds leds-copy-back"
+        d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5"
+      />
+    </svg>
+  {/if}
+{/snippet}
+
 {#snippet branchAction(msg: ChatMessage)}
   {#if onBranchMessage && msg.persistedId}
     <button
@@ -877,11 +899,17 @@
       disabled={Boolean(branchingId)}
       onclick={() => void branchFrom(msg)}
     >
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true">
-        <circle cx="4.5" cy="3.5" r="1.5" />
-        <circle cx="4.5" cy="12.5" r="1.5" />
-        <circle cx="11.5" cy="5" r="1.5" />
-        <path d="M4.5 5v6M11.5 6.5c0 2.5-7 2-7 4.5" />
+      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle class="groove" cx="4.5" cy="3.5" r="1.5" />
+        <circle class="groove" cx="4.5" cy="12.5" r="1.5" />
+        <circle class="groove" cx="11.5" cy="5" r="1.5" />
+        <path class="groove" d="M4.5 5v6" />
+        <path class="groove" d="M11.5 6.5c0 2.5-7 2-7 4.5" />
+        <circle class="leds leds-branch-node" cx="4.5" cy="3.5" r="1.5" />
+        <circle class="leds leds-branch-node" cx="4.5" cy="12.5" r="1.5" />
+        <circle class="leds leds-branch-node" cx="11.5" cy="5" r="1.5" />
+        <path class="leds leds-branch-trunk" d="M4.5 5v6" />
+        <path class="leds leds-branch-curve" d="M11.5 6.5c0 2.5-7 2-7 4.5" />
       </svg>
     </button>
     {#if branchErrorId === msg.id}
@@ -1048,10 +1076,8 @@
                   {:else if seg.kind === 'tool'}
                     <span
                       class="user-tool-chip"
-                      style="--tool-color: {seg.tool.accentColor}; --tool-glow: {seg.tool.accentGlow}"
                       title={`${seg.tool.token} - ${seg.tool.description}`}
                     >
-                      <span class="user-tool-dot" aria-hidden="true"></span>
                       <span class="user-chip-label">{seg.tool.token}</span>
                     </span>
                   {:else}
@@ -1073,27 +1099,7 @@
                   title={copiedMap[userCopyKey] ? 'Copied' : 'Copy prompt'}
                   onclick={() => void triggerCopy(userCopyKey, msg.text)}
                 >
-                  {#if copiedMap[userCopyKey]}
-                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M3.5 8.5L6.5 11.5L12.5 4.75"
-                        stroke="currentColor"
-                        stroke-width="1.6"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  {:else}
-                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-                      <path
-                        d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5"
-                        stroke="currentColor"
-                        stroke-width="1.35"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                  {/if}
+                  {@render copyIcon(Boolean(copiedMap[userCopyKey]))}
                 </button>
               {/if}
 
@@ -1108,11 +1114,12 @@
                 >
                   <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path
+                      class="groove"
                       d="M11.35 2.65a1.5 1.5 0 0 1 2.12 2.12L6.2 12.04 3 13l.96-3.2 7.39-7.15Z"
-                      stroke="currentColor"
-                      stroke-width="1.35"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
+                    />
+                    <path
+                      class="leds leds-edit"
+                      d="M11.35 2.65a1.5 1.5 0 0 1 2.12 2.12L6.2 12.04 3 13l.96-3.2 7.39-7.15Z"
                     />
                   </svg>
                 </button>
@@ -1127,6 +1134,8 @@
         {@const visibleParts = getVisibleParts(msg)}
         {@const { bodyParts, checklistParts } = partitionChecklistParts(visibleParts)}
         {@const displayItems = groupDisplayParts(bodyParts, Boolean(msg.streaming))}
+        {@const images = msg.attachments ?? []}
+        {@const waitingForImage = msg.streaming && msg.generatingImage}
         <article
           class="msg-assistant"
           class:streaming={Boolean(msg.streaming)}
@@ -1366,9 +1375,10 @@
                       raw={seg.raw}
                     />
                   {:else}
+                    {@const isLiveSegment = isLastStreamingPart && segIdx === mdSegments.length - 1}
                     <div class="assistant-body md">
-                      {@html renderMarkdown(seg.text)}
-                      {#if isLastStreamingPart && segIdx === mdSegments.length - 1}
+                      {@html renderMarkdown(seg.text, isLiveSegment)}
+                      {#if isLiveSegment}
                         <span class="stream-cursor" aria-hidden="true"></span>
                       {/if}
                     </div>
@@ -1494,7 +1504,11 @@
             {/if}
           {/each}
 
-          {#if msg.streaming}
+          <!-- Keep the same plate mounted as each pending slot receives its image. -->
+          {#each waitingForImage ? [...images, undefined] : images as image, slot (slot)}
+            <GeneratedImage {image} {onPreviewImage} />
+          {/each}
+          {#if msg.streaming && !waitingForImage}
             <div class="stream-dots" role="status" aria-label="Agent running">
               <span aria-hidden="true"></span>
               <span aria-hidden="true"></span>
@@ -1505,7 +1519,7 @@
           {/if}
 
           {#if msg.error === 'Stopped'}
-            {#if visibleParts.length === 0}
+            {#if visibleParts.length === 0 && !msg.attachments?.length}
               <p class="assistant-stopped">Stopped before responding.</p>
             {/if}
           {:else if msg.error}
@@ -1525,27 +1539,7 @@
                   title={copiedMap[assistantCopyKey] ? 'Copied' : 'Copy response'}
                   onclick={() => void triggerCopy(assistantCopyKey, assistantCopyText)}
                 >
-                  {#if copiedMap[assistantCopyKey]}
-                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M3.5 8.5L6.5 11.5L12.5 4.75"
-                        stroke="currentColor"
-                        stroke-width="1.6"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  {:else}
-                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-                      <path
-                        d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5"
-                        stroke="currentColor"
-                        stroke-width="1.35"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                  {/if}
+                  {@render copyIcon(Boolean(copiedMap[assistantCopyKey]))}
                 </button>
               {/if}
               {@render branchAction(msg)}
@@ -1560,12 +1554,8 @@
         {#each approvals as req (req.approvalId)}
           <div class="approval-card">
             <div class="approval-copy">
-              <span class="approval-label">
-                {req.action === 'delete'
-                  ? 'DELETE TICKET?'
-                  : `MOVE TO ${(req.targetStatus ?? '').replace('_', ' ').toUpperCase()}?`}
-              </span>
-              <span class="approval-title">{req.ticketTitle}</span>
+              <span class="approval-label">{approvalHeading(req)}</span>
+              <span class="approval-title" title={approvalTitle(req)}>{approvalTitle(req)}</span>
             </div>
             <div class="approval-actions">
               <button
@@ -1916,7 +1906,8 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    opacity: 0.4;
+    opacity: 0;
+    pointer-events: none;
     transition: opacity 140ms ease;
   }
 
@@ -1947,45 +1938,127 @@
   .msg-user-group:focus-within .msg-actions,
   .msg-assistant:hover .msg-actions,
   .msg-assistant:focus-within .msg-actions,
-  .msg-actions.copied {
+  .msg-actions.copied,
+  .msg-actions:has(.msg-action-btn.busy, .branch-error) {
     opacity: 1;
+    pointer-events: auto;
   }
 
   .msg-action-btn {
     width: 24px;
     height: 24px;
     padding: 0;
-    border-radius: 6px;
-    border: 1px solid transparent;
+    border: none;
     background: transparent;
-    color: #71717a;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: transform 90ms ease, opacity 140ms ease;
   }
 
-  .msg-action-btn svg {
-    width: 13px;
-    height: 13px;
+  .msg-action-btn:active:not(:disabled) {
+    transform: translateY(0.5px);
   }
 
-  .msg-action-btn:hover:not(:disabled),
-  .msg-action-btn:focus-visible:not(:disabled) {
-    outline: none;
-    background: #1a1a1f;
-    border-color: rgba(255, 255, 255, 0.09);
-    color: #e4e4e7;
-  }
-
-  .msg-action-btn.copied {
-    color: #86efac;
+  .msg-action-btn:focus-visible {
+    outline: 1px solid rgba(255, 255, 255, 0.25);
+    outline-offset: -2px;
+    border-radius: 4px;
   }
 
   .msg-action-btn:disabled {
     opacity: 0.35;
     cursor: not-allowed;
+  }
+
+  .msg-action-btn svg {
+    width: 14px;
+    height: 14px;
+    overflow: visible;
+  }
+
+  .msg-action-btn .groove {
+    stroke: #52525b;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 -1px 0 rgba(0, 0, 0, 0.95))
+      drop-shadow(0 0.75px 0 rgba(255, 255, 255, 0.2));
+    transition: stroke 180ms ease, opacity 180ms ease, filter 180ms ease;
+  }
+
+  .msg-action-btn .leds {
+    stroke-width: 1.65;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 180ms ease, stroke 180ms ease, filter 180ms ease;
+  }
+
+  /* Closed 8x8 rounded rect P ~= 29.42 -> 14 symmetric LED dots */
+  .msg-action-btn .leds-copy-front {
+    stroke-dasharray: 0.01 2.09;
+  }
+
+  /* Open back L-bracket L ~= 20.71 -> 11 LED dots at 0..20.60 */
+  .msg-action-btn .leds-copy-back {
+    stroke-dasharray: 0.01 2.05;
+  }
+
+  /* Open checkmark L ~= 13.27 -> 7 LED dots at 0..13.20 */
+  .msg-action-btn .leds-check {
+    stroke-dasharray: 0.01 2.19;
+  }
+
+  /* Closed pencil outline P ~= 31.95 -> 15 symmetric LED dots */
+  .msg-action-btn .leds-edit {
+    stroke-dasharray: 0.01 2.12;
+  }
+
+  /* Closed node circle r = 1.5, P ~= 9.42 -> 4 symmetric LED dots */
+  .msg-action-btn .leds-branch-node {
+    stroke-dasharray: 0.01 2.34;
+  }
+
+  /* Open vertical trunk L = 6.0 -> 4 LED dots at 0..5.97 */
+  .msg-action-btn .leds-branch-trunk {
+    stroke-dasharray: 0.01 1.98;
+  }
+
+  /* Open branch curve L ~= 8.66 -> 5 LED dots at 0..8.60 */
+  .msg-action-btn .leds-branch-curve {
+    stroke-dasharray: 0.01 2.14;
+  }
+
+  .msg-action-btn:is(:hover, :focus-visible):not(:disabled) .groove,
+  .msg-action-btn.busy .groove {
+    stroke: #a1a1aa;
+    opacity: 0.45;
+    filter: drop-shadow(0 0 3px rgba(212, 212, 216, 0.4));
+  }
+
+  .msg-action-btn:is(:hover, :focus-visible):not(:disabled) .leds,
+  .msg-action-btn.busy .leds {
+    stroke: #f4f4f5;
+    opacity: 1;
+    filter: drop-shadow(0 0 2px rgba(244, 244, 245, 0.95))
+      drop-shadow(0 0 7px rgba(212, 212, 216, 0.65));
+  }
+
+  .msg-action-btn.copied .groove,
+  .msg-action-btn.copied:is(:hover, :focus-visible):not(:disabled) .groove {
+    stroke: #22c55e;
+    opacity: 0.4;
+    filter: drop-shadow(0 0 3px rgba(34, 197, 94, 0.45));
+  }
+
+  .msg-action-btn.copied .leds,
+  .msg-action-btn.copied:is(:hover, :focus-visible):not(:disabled) .leds {
+    stroke: #86efac;
+    opacity: 1;
+    filter: drop-shadow(0 0 2px rgba(134, 239, 172, 0.95))
+      drop-shadow(0 0 7px rgba(34, 197, 94, 0.75));
   }
 
   .user-attachments {
@@ -2225,11 +2298,10 @@
   .user-tool-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
     max-width: min(240px, 100%);
     height: 20px;
     margin: 0 1px;
-    padding: 0 7px 0 6px;
+    padding: 0 7px;
     vertical-align: middle;
     border-radius: 6px;
     background: #1c1c20;
@@ -2240,15 +2312,6 @@
     font-weight: 500;
     line-height: 18px;
     color: #e4e4e7;
-  }
-
-  .user-tool-dot {
-    width: 6px;
-    height: 6px;
-    flex: 0 0 auto;
-    border-radius: 50%;
-    background: var(--tool-color, #60a5fa);
-    box-shadow: 0 0 5px var(--tool-glow, rgba(96, 165, 250, 0.45));
   }
 
   .msg-assistant {

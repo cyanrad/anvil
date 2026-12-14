@@ -1,7 +1,8 @@
 import type { EffortLevel } from '../bindings/steel/internal/agent/models.js';
 import type { Ticket } from '../bindings/steel/internal/store/models.js';
 import type { AgentStreamEvent } from './agentMeta.js';
-import type { ChatApproval, ChatMessage } from './ChatFeed.svelte';
+import { normalizeApprovalAction, sameApprovalRequest, type ChatApproval } from './approvals.ts';
+import type { ChatMessage } from './ChatFeed.svelte';
 import { applyTimelineEvent } from './chatTimeline.ts';
 import { dequeueNext, type QueuedMessage } from './messageQueue.ts';
 
@@ -87,15 +88,7 @@ export interface ApplySessionEventResult {
 }
 
 const upsertApproval = (list: ChatApproval[], next: ChatApproval): ChatApproval[] => {
-  const filtered = list.filter(
-    (a) =>
-      a.approvalId !== next.approvalId &&
-      !(
-        a.ticketId === next.ticketId &&
-        a.action === next.action &&
-        (a.targetStatus ?? '') === (next.targetStatus ?? '')
-      ),
-  );
+  const filtered = list.filter((a) => a.approvalId !== next.approvalId && !sameApprovalRequest(a, next));
   return [...filtered, next];
 };
 
@@ -105,15 +98,18 @@ export const applyEventToSession = (
 ): ApplySessionEventResult => {
   // Non-blocking approval prompts attach directly to the chat session even if the run has finished.
   if (ev.kind === 'approval_request') {
-    if (!ev.approvalId || !ev.action || !ev.ticketId) {
+    const action = normalizeApprovalAction(ev.action);
+    if (!ev.approvalId || !ev.action || (action === 'tool' ? !ev.tool : !ev.ticketId)) {
       return { session, finished: false, nextDispatch: null };
     }
     const nextApproval: ChatApproval = {
       approvalId: ev.approvalId,
-      action: ev.action === 'delete' ? 'delete' : 'move',
-      ticketId: ev.ticketId,
-      ticketTitle: ev.ticketTitle || 'Ticket',
+      action,
+      ticketId: ev.ticketId ?? '',
+      ticketTitle: ev.ticketTitle || (action === 'tool' ? '' : 'Ticket'),
       targetStatus: ev.targetStatus,
+      tool: ev.tool,
+      reason: ev.reason,
     };
     return {
       session: {
@@ -158,6 +154,11 @@ export const applyEventToSession = (
     if (m.id !== msgId) return m;
 
     switch (ev.kind) {
+      case 'image_generation':
+        return ev.images?.length
+          ? { ...m, generatingImage: false, attachments: ev.images }
+          : { ...m, generatingImage: true };
+
       case 'thinking':
       case 'tool_start':
       case 'tool_done':
@@ -179,17 +180,19 @@ export const applyEventToSession = (
           text: m.text.length > 0 ? m.text : ev.delta || '',
           parts: applyTimelineEvent(m.parts ?? [], ev),
           streaming: false,
+          generatingImage: false,
           durationSeconds: ev.durationSeconds,
         };
 
       case 'error': {
         const nextParts = applyTimelineEvent(m.parts ?? [], ev);
-        const hasOutput = m.text.trim().length > 0 || nextParts.length > 0;
+        const hasOutput = m.text.trim().length > 0 || nextParts.length > 0 || Boolean(m.attachments?.length);
         const isSteerInterrupt = session.pendingEarlySend !== null && ev.error === 'Stopped';
         return {
           ...m,
           parts: nextParts,
           streaming: false,
+          generatingImage: false,
           error: isSteerInterrupt && hasOutput ? undefined : ev.error || 'Agent run failed',
         };
       }

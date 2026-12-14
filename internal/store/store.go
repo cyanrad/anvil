@@ -38,6 +38,24 @@ CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project_id, parent_id,
 CREATE INDEX IF NOT EXISTS idx_tickets_parent  ON tickets(parent_id, created_at);
 `
 
+// Ticket approvals use ticket_id/ticket_title/target_status; tool approvals use tool/reason.
+const pendingApprovalsTableDDL = `
+CREATE TABLE IF NOT EXISTS pending_approvals (
+	id            TEXT PRIMARY KEY,
+	chat_id       TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+	message_id    TEXT NOT NULL DEFAULT '',
+	action        TEXT NOT NULL CHECK (action IN ('move', 'delete', 'tool')),
+	ticket_id     TEXT NOT NULL DEFAULT '',
+	ticket_title  TEXT NOT NULL DEFAULT '',
+	target_status TEXT NOT NULL DEFAULT '',
+	tool          TEXT NOT NULL DEFAULT '',
+	reason        TEXT NOT NULL DEFAULT '',
+	created_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_approvals_chat ON pending_approvals(chat_id, created_at);
+`
+
 const schema = `
 CREATE TABLE IF NOT EXISTS projects (
 	id            TEXT PRIMARY KEY,
@@ -113,18 +131,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS pending_approvals (
-	id            TEXT PRIMARY KEY,
-	chat_id       TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-	message_id    TEXT NOT NULL DEFAULT '',
-	action        TEXT NOT NULL CHECK (action IN ('move', 'delete')),
-	ticket_id     TEXT NOT NULL,
-	ticket_title  TEXT NOT NULL,
-	target_status TEXT NOT NULL DEFAULT '',
-	created_at    TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_pending_approvals_chat ON pending_approvals(chat_id, created_at);
+` + pendingApprovalsTableDDL + `
 
 CREATE TABLE IF NOT EXISTS chat_tickets (
 	chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -275,6 +282,11 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("migrate chats: %w", err)
 	}
 
+	if err := migratePendingApprovalsIfNeeded(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate pending approvals: %w", err)
+	}
+
 	st := &Store{db: db, dataDir: filepath.Dir(dbPath)}
 	// Ensure config.json exists in ~/.steel synced with any previously persisted settings.
 	if _, err := os.Stat(st.configFilePath()); os.IsNotExist(err) {
@@ -398,6 +410,38 @@ func migrateTicketsIfNeeded(db *sql.DB) error {
 	}
 	if _, err := tx.Exec(`DROP TABLE tickets_old`); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// migratePendingApprovalsIfNeeded rebuilds the table to widen its action CHECK and add tool columns.
+// Nothing references pending_approvals, so the rebuild does not need foreign keys turned off.
+func migratePendingApprovalsIfNeeded(db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pending_approvals'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "'tool'") {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range []string{
+		`ALTER TABLE pending_approvals RENAME TO pending_approvals_old`,
+		`DROP INDEX IF EXISTS idx_pending_approvals_chat`,
+		pendingApprovalsTableDDL,
+		`INSERT INTO pending_approvals (id, chat_id, message_id, action, ticket_id, ticket_title, target_status, created_at)
+		 SELECT id, chat_id, message_id, action, ticket_id, ticket_title, target_status, created_at FROM pending_approvals_old`,
+		`DROP TABLE pending_approvals_old`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -16,6 +16,10 @@ import (
 
 func TestPromptRequestsComputerUse(t *testing.T) {
 	yes := []string{
+		"#Computer open notepad",
+		`@"Add #Image support" #Computer test the UI`,
+		"check the dialog (#computer)",
+		"#Image #COMPUTER",
 		"#Computer Use open notepad",
 		`#"Computer Use" click the button`,
 		"please use #Computer Use to test the UI.",
@@ -30,12 +34,16 @@ func TestPromptRequestsComputerUse(t *testing.T) {
 	}
 
 	no := []string{
+		"#Image generate a landscape",
+		"https://example.com/#Computer",
+		"#computer-science",
 		"open the computer settings",
 		"https://example.com#computer-use",
 		"foo#Computer Use",
 		"#ComputerUser",
 		"#OtherTool test",
 		`@"Computer Use" implement this ticket`,
+		`Implement @"Add #Computer support"`,
 	}
 	for _, p := range no {
 		if PromptRequestsComputerUse(p) {

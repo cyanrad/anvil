@@ -76,6 +76,19 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
     'u1',
     'defaults to first item when scrolled above all items',
   );
+  eq(
+    findActiveOutlineId(
+      [
+        { id: 'u1', top: -420 },
+        { id: 'u2', top: 20 },
+        { id: 'u3', top: 310 },
+      ],
+      72,
+      true,
+    ),
+    'u3',
+    'selects latest item when scrolled to the bottom even if its top is below anchorOffset',
+  );
 }
 
 // 4. Clamp helper handles Unicode code points cleanly and fallback breaks on word boundaries.

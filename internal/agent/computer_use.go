@@ -12,11 +12,11 @@ import (
 
 const mcpComputerServerName = "steel_computer"
 
-var computerUseMentionRE = regexp.MustCompile(`(?i)(?:^|[\s(\[])#(?:"computer\s+use"|computer[\s_-]+use)(?:$|[\s.,!?;:)\]])`)
+var computerUseMentionRE = regexp.MustCompile(`(?i)(?:^|[\s(\[])#(?:"computer\s+use"|computer(?:[\s_-]+use)?)(?:$|[\s.,!?;:)\]])`)
 
-// PromptRequestsComputerUse reports whether a user prompt explicitly invokes #Computer Use.
+// PromptRequestsComputerUse accepts #Computer and the original #Computer Use aliases.
 func PromptRequestsComputerUse(prompt string) bool {
-	return computerUseMentionRE.MatchString(prompt)
+	return matchesPromptCommand(prompt, computerUseMentionRE)
 }
 
 func buildComputerUsePromptPrefix(providerID string) string {
@@ -26,7 +26,7 @@ func buildComputerUsePromptPrefix(providerID string) string {
 	}
 	var b strings.Builder
 	b.WriteString("[Steel Computer Use Active]\n")
-	b.WriteString("The user explicitly enabled #Computer Use for this turn. An always-on-top indicator and emergency STOP button (Ctrl+Alt+Esc) are visible on their screen.\n")
+	b.WriteString("The user explicitly enabled #Computer for this turn. An always-on-top indicator and emergency STOP button (Ctrl+Alt+Esc) are visible on their screen.\n")
 	b.WriteString(fmt.Sprintf("Use the native MCP Computer Use tools (server: %s) directly with these exact parameters:\n", server))
 	b.WriteString("- computer_screenshot({monitor?: int (0=primary, 1..N=secondary, -1=all), grid?: bool, region?: {left,top,width,height}})\n")
 	b.WriteString("- computer_click({x: int, y: int, button?: 'left'|'right'|'middle', clicks?: 1|2|3, modifiers?: string[], capture_after?: bool})\n")
@@ -257,7 +257,7 @@ func (r *Runner) resolveComputerRunID(callCtx mcpCallContext) (string, error) {
 			return snap.RunID, nil
 		}
 	}
-	return "", fmt.Errorf("computer use is only enabled when the user explicitly includes #Computer Use in their prompt")
+	return "", fmt.Errorf("computer use is only enabled when the user explicitly includes #Computer in their prompt")
 }
 
 func (r *Runner) executeComputerTool(ctx context.Context, name string, rawArgs json.RawMessage, callCtx mcpCallContext) mcpToolResult {

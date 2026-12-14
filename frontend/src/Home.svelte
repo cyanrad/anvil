@@ -27,12 +27,14 @@
   import { isImageFile, saveAttachmentFile } from './attachmentFiles.js';
   import type {
     ChatAttachment,
+    ChatDetail,
     ModelConfig,
     Project,
     Ticket,
     TicketStatus,
   } from '../bindings/steel/internal/store/models.js';
   import type { AgentStreamEvent } from './agentMeta.js';
+  import { approvalsFromPending, toolContinuationPrompt } from './approvals.js';
   import { resolveOverallDefault } from './modelConfig.js';
   import { STATUS_COLUMNS } from './taskMeta.js';
   import Title from './Title.svelte';
@@ -195,16 +197,12 @@
   const activeProject = $derived(
     projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null,
   );
-  const activeModelName = $derived(
-    providers
-      .find((p) => p.id === providerId)
-      ?.models?.find((m) => m.id === modelId)?.name ?? modelId,
-  );
+  const activeProvider = $derived(providers.find((p) => p.id === providerId));
+  const activeModel = $derived(activeProvider?.models?.find((m) => m.id === modelId));
+  const activeModelName = $derived(activeModel?.name ?? modelId);
   // Models such as Cursor Auto expose no effort levels; ignore any effort carried over from a previous selection.
   const activeEffort = $derived<EffortLevel>(
-    (providers
-      .find((p) => p.id === providerId)
-      ?.models?.find((m) => m.id === modelId)?.efforts?.length ?? 1) > 0
+    (activeModel?.efforts?.length ?? 1) > 0
       ? effort
       : ('' as EffortLevel),
   );
@@ -336,6 +334,53 @@
     effort = session.effort;
   };
 
+  const sessionFromDetail = (detail: ChatDetail): ChatSession => ({
+    chatId: detail.chat.id,
+    projectId: detail.chat.projectId,
+    workDir: detail.chat.workDir || '',
+    conversationId: detail.chat.conversationId,
+    providerId: detail.chat.providerId || providerId,
+    modelId: detail.chat.modelId || modelId,
+    effort: (detail.chat.effort ?? '') as EffortLevel,
+    messages: (detail.messages ?? []).map((m) => {
+      const isUser = m.role === 'user';
+      const attachments = parseAttachmentsJson(m.attachmentsJson);
+      return {
+        id: m.id,
+        persistedId: m.id,
+        role: isUser ? 'user' : 'assistant',
+        text: m.text,
+        summary: isUser ? m.summary || undefined : undefined,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        parts: isUser ? undefined : restoreMessageParts(m.partsJson, m.toolsJson, m.text, m.thinking),
+        providerId: m.providerId || detail.chat.providerId,
+        modelName: m.modelName || detail.chat.modelId,
+        // Messages that recorded a provider stored their own effort (empty for effort-less models like Auto).
+        effort: m.providerId ? m.effort : detail.chat.effort,
+        streaming: false,
+        durationSeconds: m.durationSeconds || undefined,
+        error: m.error || undefined,
+      };
+    }),
+    pendingApprovals: approvalsFromPending(detail.pendingApprovals),
+    referencedTickets: detail.referencedTickets ?? [],
+    activeRunId: null,
+    activeAssistantMsgId: null,
+    starting: false,
+    pendingEvents: [],
+    messageQueue: (detail.queuedMessages ?? []).map((q) => ({
+      id: q.id,
+      text: q.text,
+      ticketIds: q.ticketIds ?? [],
+      attachments: q.attachments && q.attachments.length > 0 ? q.attachments : undefined,
+      providerId: q.providerId || detail.chat.providerId || providerId,
+      modelId: q.modelId || detail.chat.modelId || modelId,
+      modelName: q.modelName || q.modelId || detail.chat.modelId,
+      effort: (q.effort ?? '') as EffortLevel,
+    })),
+    pendingEarlySend: null,
+  });
+
   const loadChat = async (chatId: string): Promise<void> => {
     const seq = ++loadChatSeq;
 
@@ -367,59 +412,7 @@
         return;
       }
 
-      const loadedSession: ChatSession = {
-        chatId: detail.chat.id,
-        projectId: detail.chat.projectId,
-        workDir: detail.chat.workDir || '',
-        conversationId: detail.chat.conversationId,
-        providerId: detail.chat.providerId || providerId,
-        modelId: detail.chat.modelId || modelId,
-        effort: (detail.chat.effort ?? '') as EffortLevel,
-        messages: (detail.messages ?? []).map((m) => {
-          const isUser = m.role === 'user';
-          const attachments = isUser ? parseAttachmentsJson(m.attachmentsJson) : [];
-          return {
-            id: m.id,
-            persistedId: m.id,
-            role: isUser ? 'user' : 'assistant',
-            text: m.text,
-            summary: isUser ? m.summary || undefined : undefined,
-            attachments: attachments.length > 0 ? attachments : undefined,
-            parts: isUser ? undefined : restoreMessageParts(m.partsJson, m.toolsJson, m.text, m.thinking),
-            providerId: m.providerId || detail.chat.providerId,
-            modelName: m.modelName || detail.chat.modelId,
-            // Messages that recorded a provider stored their own effort (empty for effort-less models like Auto).
-            effort: m.providerId ? m.effort : detail.chat.effort,
-            streaming: false,
-            durationSeconds: m.durationSeconds || undefined,
-            error: m.error || undefined,
-          };
-        }),
-        pendingApprovals: (detail.pendingApprovals ?? []).map((a) => ({
-          approvalId: a.id,
-          action: a.action === 'delete' ? 'delete' : 'move',
-          ticketId: a.ticketId,
-          ticketTitle: a.ticketTitle,
-          targetStatus: a.targetStatus || undefined,
-        })),
-        referencedTickets: detail.referencedTickets ?? [],
-        activeRunId: null,
-        activeAssistantMsgId: null,
-        starting: false,
-        pendingEvents: [],
-        messageQueue: (detail.queuedMessages ?? []).map((q) => ({
-          id: q.id,
-          text: q.text,
-          ticketIds: q.ticketIds ?? [],
-          attachments: q.attachments && q.attachments.length > 0 ? q.attachments : undefined,
-          providerId: q.providerId || detail.chat.providerId || providerId,
-          modelId: q.modelId || detail.chat.modelId || modelId,
-          modelName: q.modelName || q.modelId || detail.chat.modelId,
-          effort: (q.effort ?? '') as EffortLevel,
-        })),
-        pendingEarlySend: null,
-      };
-
+      const loadedSession = sessionFromDetail(detail);
       sessions = { ...sessions, [detail.chat.id]: loadedSession };
       instantChatSwitch = true;
       viewedSessionKey = detail.chat.id;
@@ -544,6 +537,9 @@
     if (!ev) return;
     if (ev.kind === 'approval_resolved' && ev.approvalId) {
       sessions = dismissApprovalInSessions(sessions, ev.approvalId);
+      if (ev.approved && ev.action === 'tool' && ev.chatId) {
+        void continueWithTool(ev.chatId, ev.tool, ev.reason);
+      }
       return;
     }
     if (ev.kind === 'computer_use_status') {
@@ -1059,13 +1055,7 @@
         await RewindChatMessages(target.chatId, messageIndex);
         if (messageIndex > 0 && target.pendingApprovals.length > 0) {
           const refreshed = await GetChat(target.chatId);
-          remainingApprovals = (refreshed.pendingApprovals ?? []).map((a) => ({
-            approvalId: a.id,
-            action: a.action === 'delete' ? 'delete' : 'move',
-            ticketId: a.ticketId,
-            ticketTitle: a.ticketTitle,
-            targetStatus: a.targetStatus || undefined,
-          }));
+          remainingApprovals = approvalsFromPending(refreshed.pendingApprovals);
         }
       } catch (err) {
         console.error(err);
@@ -1099,6 +1089,57 @@
     void dispatchPrompt(sessionKey, item);
   };
 
+  // Run now when the chat is idle, otherwise wait in its persisted FIFO queue.
+  const sendOrQueue = async (sessionKey: string, item: QueuedMessage): Promise<void> => {
+    const target = sessions[sessionKey];
+    if (!target) return;
+    if (!isSessionStreaming(target)) {
+      await dispatchPrompt(sessionKey, item);
+      return;
+    }
+    const nextQueue = enqueueMessage(target.messageQueue, item);
+    sessions = { ...sessions, [sessionKey]: { ...target, messageQueue: nextQueue } };
+    persistQueue(
+      target.chatId,
+      target.pendingEarlySend ? [target.pendingEarlySend, ...nextQueue] : nextQueue,
+    );
+  };
+
+  // The agent asked for a # tool and the user allowed it (from the chat card or a notification):
+  // resume that chat with the tool enabled, loading it in the background if it isn't open.
+  const continueWithTool = async (chatId: string, tool?: string, reason?: string): Promise<void> => {
+    const text = toolContinuationPrompt(tool, reason);
+    if (!text) return;
+    const findKey = () => Object.keys(sessions).find((k) => sessions[k]?.chatId === chatId);
+    let key = findKey();
+    if (!key) {
+      try {
+        const detail = await GetChat(chatId);
+        key = findKey();
+        if (!key) {
+          sessions = { ...sessions, [chatId]: sessionFromDetail(detail) };
+          key = chatId;
+        }
+      } catch (err) {
+        console.error(err);
+        return;
+      }
+    }
+    const target = sessions[key];
+    const model = providers
+      .find((p) => p.id === target.providerId)
+      ?.models?.find((m) => m.id === target.modelId);
+    await sendOrQueue(key, {
+      id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      text,
+      ticketIds: [],
+      providerId: target.providerId,
+      modelId: target.modelId,
+      modelName: model?.name ?? target.modelId,
+      effort: target.effort,
+    });
+  };
+
   const submitPrompt = async (): Promise<void> => {
     const trimmed = prompt.trim();
     const attachments = [...pendingAttachments];
@@ -1118,23 +1159,7 @@
     pendingAttachments = [];
 
     if (viewedSessionKey && sessions[viewedSessionKey]) {
-      const target = sessions[viewedSessionKey];
-      if (isSessionStreaming(target)) {
-        const nextQueue = enqueueMessage(target.messageQueue, item);
-        sessions = {
-          ...sessions,
-          [viewedSessionKey]: {
-            ...target,
-            messageQueue: nextQueue,
-          },
-        };
-        persistQueue(
-          target.chatId,
-          target.pendingEarlySend ? [target.pendingEarlySend, ...nextQueue] : nextQueue,
-        );
-        return;
-      }
-      await dispatchPrompt(viewedSessionKey, item);
+      await sendOrQueue(viewedSessionKey, item);
       return;
     }
 
@@ -1302,6 +1327,7 @@
 
     {#if chatActive && outlineItems.length > 0}
       <ThreadOutlineRail
+        sessionKey={viewedSessionKey ?? ''}
         items={outlineItems}
         activeMessageId={activeOutlineMsgId}
         onJump={(id) => chatFeedRef?.scrollToMessage(id)}
@@ -1421,6 +1447,7 @@
             bind:text={prompt}
             bind:ticketIds={selectedTicketIds}
             {tickets}
+            supportsImageGeneration={activeProvider?.supportsImageGeneration}
             rows={chatActive ? 2 : 7}
             compact={chatActive}
             dropUp={chatActive}

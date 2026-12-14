@@ -60,7 +60,28 @@ const resolveHighlightLang = (rawLang: string): string | null => {
   return null;
 };
 
-const md = new Marked({
+// Marked also emits a code token for an unfinished fence at the end of input.
+const hasClosingFence = (raw: string): boolean => {
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+  const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\n?$/.exec(raw)?.[1];
+  return Boolean(opening && closing?.startsWith(opening));
+};
+
+// Further prose or code in the same part should not re-highlight earlier fences.
+const liveBlocks = new Map<string, string>();
+const highlightBlock = (text: string, language: string, streaming: boolean): string => {
+  const key = `${language}\n${text}`;
+  const cached = liveBlocks.get(key);
+  if (cached !== undefined) return cached;
+  const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+  if (streaming) {
+    if (liveBlocks.size >= 16) liveBlocks.delete(liveBlocks.keys().next().value!);
+    liveBlocks.set(key, html);
+  }
+  return html;
+};
+
+const createMarkdown = (streaming: boolean) => new Marked({
   gfm: true,
   breaks: true,
   renderer: {
@@ -69,15 +90,15 @@ const md = new Marked({
       return escapeHtml(text);
     },
 
-    code({ text, lang }: Tokens.Code): string {
+    code({ text, lang, raw }: Tokens.Code): string {
       const cleanLang = (lang ?? '').trim().split(/\s+/)[0].toLowerCase();
       const resolvedLang = resolveHighlightLang(cleanLang);
       let highlighted: string;
 
       try {
         // Avoid highlightAuto() across ~37 grammars on unlabeled code/terminal blocks, which stalls long chats.
-        if (resolvedLang && text.length <= MAX_HIGHLIGHT_CHARS) {
-          highlighted = hljs.highlight(text, { language: resolvedLang, ignoreIllegals: true }).value;
+        if (resolvedLang && text.length <= MAX_HIGHLIGHT_CHARS && (!streaming || hasClosingFence(raw))) {
+          highlighted = highlightBlock(text, resolvedLang, streaming);
         } else {
           highlighted = escapeHtml(text);
         }
@@ -110,10 +131,15 @@ const md = new Marked({
   },
 });
 
+const md = createMarkdown(false);
+const liveMarkdown = createMarkdown(true);
 const renderCache = new Map<string, string>();
 
-export const renderMarkdown = (source: string): string => {
+export const renderMarkdown = (source: string, streaming = false): string => {
   if (!source) return '';
+  // Growing prefixes are short-lived. Never reuse their plain code for a final
+  // render, including a stopped reply whose last fence was never closed.
+  if (streaming) return liveMarkdown.parse(source, { async: false }) as string;
   const cached = renderCache.get(source);
   if (cached !== undefined) {
     // Refresh LRU recency.
