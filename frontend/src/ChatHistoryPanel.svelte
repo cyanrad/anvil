@@ -17,7 +17,7 @@
     toggleCollapsedProject,
   } from './historyCollapse.js';
 
-  const MAX_TITLE_CHARS = 28;
+  const MAX_TITLE_CHARS = 25;
   const INITIAL_UNPINNED_LIMIT = 5;
 
   let {
@@ -294,9 +294,9 @@
                   </svg>
                 </span>
               </span>
-              {#if !isCollapsed}
-                <span class="group-count">[ {group.totalChats} ]</span>
-              {/if}
+              <span class="group-count" class:hidden={isCollapsed} aria-hidden={isCollapsed}>
+                [ {group.totalChats} ]
+              </span>
             </button>
 
             <button
@@ -315,8 +315,9 @@
             </button>
           </div>
 
-          {#if !isCollapsed}
-          <div class="chat-list" class:expanded={isExpanded}>
+          <div class="card-body" inert={isCollapsed} aria-hidden={isCollapsed}>
+            <div class="card-body-inner">
+            <div class="chat-list" class:expanded={isExpanded}>
               {#each chats as chat (chat.id)}
                 <div
                   class="chat-row"
@@ -329,7 +330,11 @@
                       bind:value={renameDraft}
                       type="text"
                       class="rename-input"
-                      maxlength={MAX_TITLE_CHARS}
+                      oninput={(e) => {
+                        const input = e.currentTarget;
+                        const chars = Array.from(input.value);
+                        if (chars.length > MAX_TITLE_CHARS) input.value = chars.slice(0, MAX_TITLE_CHARS).join('');
+                      }}
                       aria-label="Rename chat"
                       onblur={() => void commitRename(chat)}
                       onkeydown={(e) => {
@@ -354,7 +359,7 @@
                       {#if runningChatIds.includes(chat.id)}
                         <span class="chat-live-dot" aria-label="Running"></span>
                       {/if}
-                      <span class="chat-title">{chat.title}</span>
+                      <span class="chat-title" title={chat.title}>{chat.title}</span>
                     </button>
                   {/if}
 
@@ -434,7 +439,8 @@
               </svg>
             </button>
           {/if}
-          {/if}
+            </div>
+          </div>
         </section>
       {/each}
     {/if}
@@ -538,15 +544,73 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
+    transition:
+      background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .card-head {
+    position: relative;
     display: flex;
     align-items: center;
     padding-right: 7px;
+    user-select: none;
+  }
+
+  .card-head::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
     background-image: radial-gradient(circle 0.7px at 50% 50%, rgba(255, 255, 255, 0.08) 100%, transparent 100%);
     background-size: 7px 7px;
-    user-select: none;
+    opacity: 1;
+    transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .card-head > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  .card-body {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition:
+      grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 200ms ease;
+  }
+
+  .project-card.collapsed .card-body {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .card-body-inner {
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transform: translateY(0);
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .project-card.collapsed .card-body-inner {
+    transform: translateY(-6px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .project-card,
+    .card-head::before,
+    .card-body,
+    .card-body-inner,
+    .group-name,
+    .group-count,
+    .collapse-btn svg {
+      transition: none;
+    }
   }
 
   /* Bare button covering name, "+", and count; no box of its own. */
@@ -579,8 +643,8 @@
     box-shadow: none;
   }
 
-  .project-card.collapsed .card-head {
-    background-image: none;
+  .project-card.collapsed .card-head::before {
+    opacity: 0;
   }
 
   .project-card.collapsed .group-name {
@@ -606,6 +670,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    transition: color 220ms ease, text-shadow 220ms ease;
   }
 
   .group-count {
@@ -613,6 +678,17 @@
     font-size: 10px;
     letter-spacing: 0.08em;
     color: #52525b;
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity 180ms ease,
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .group-count.hidden {
+    opacity: 0;
+    transform: translateX(4px);
+    pointer-events: none;
   }
 
   /* Shows up to 15 chat rows (27px each + 5px gaps + 18px vertical padding); scrolls if more exist. */
@@ -712,8 +788,8 @@
       0 -1px 0 rgba(0, 0, 0, 0.95),
       0 0.75px 0 rgba(255, 255, 255, 0.1);
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    text-overflow: ellipsis;
     transition: color 160ms ease, text-shadow 160ms ease;
   }
 
@@ -847,7 +923,7 @@
 
   .collapse-btn svg {
     transform: rotate(180deg);
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .project-card.collapsed .collapse-btn svg {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { providerMeta } from './agentMeta.js';
   import type { QueuedMessage } from './messageQueue.js';
 
@@ -8,6 +9,7 @@
     canEdit = false,
     onSendEarly,
     onEdit,
+    onMove,
     onRemove,
     onClear,
   }: {
@@ -16,6 +18,7 @@
     canEdit?: boolean;
     onSendEarly: (id: string) => void;
     onEdit: (id: string) => void;
+    onMove: (id: string, step: -1 | 1) => void;
     onRemove: (id: string) => void;
     onClear: () => void;
   } = $props();
@@ -28,7 +31,7 @@
         <span class="queue-title">QUEUED</span>
         <span class="queue-count">[ {items.length} ]</span>
       </div>
-      <button type="button" class="clear-btn" onclick={onClear}>CLEAR</button>
+      <IconButton compact danger icon="clear" label="Clear all queued messages" onclick={onClear} />
     </header>
 
     <div class="queue-list">
@@ -38,6 +41,25 @@
         {@const displayText = item.text || (imgCount > 0 ? `${imgCount} image${imgCount === 1 ? '' : 's'}` : '')}
         <div class="queue-row">
           <span class="queue-index" aria-hidden="true">{idx + 1}.</span>
+          {#if items.length > 1}
+            <div class="queue-actions">
+              {#each ([-1, 1] as const) as step}
+                {@const direction = step === -1 ? 'up' : 'down'}
+                <button
+                  type="button"
+                  class="queue-icon move-btn"
+                  aria-label={`Move queued message ${idx + 1} ${direction}`}
+                  title={`Move ${direction} in queue`}
+                  disabled={idx + step < 0 || idx + step >= items.length}
+                  onclick={() => onMove(item.id, step)}
+                >
+                  <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                    <path class="groove" d={step === -1 ? 'M2 8L6 4L10 8' : 'M2 4L6 8L10 4'} />
+                  </svg>
+                </button>
+              {/each}
+            </div>
+          {/if}
 
           {#if imgCount > 0}
             <span class="queue-img-badge" title={`${imgCount} attached image${imgCount === 1 ? '' : 's'}`}>
@@ -141,24 +163,6 @@
     font-size: 10px;
     letter-spacing: 0.08em;
     color: #52525b;
-  }
-
-  .clear-btn {
-    padding: 1px 4px;
-    border: none;
-    background: transparent;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    color: #52525b;
-    cursor: pointer;
-    transition: color 150ms ease, text-shadow 150ms ease;
-  }
-
-  .clear-btn:is(:hover, :focus-visible) {
-    outline: none;
-    color: #fca5a5;
-    text-shadow: 0 0 6px rgba(239, 68, 68, 0.45);
   }
 
   .queue-list {
@@ -274,7 +278,17 @@
     transition: transform 90ms ease;
   }
 
-  .queue-icon:active {
+  .move-btn:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  .move-btn:enabled:is(:hover, :focus-visible) .groove {
+    stroke: #f4f4f5;
+    filter: drop-shadow(0 0 3px rgba(244, 244, 245, 0.65));
+  }
+
+  .queue-icon:enabled:active {
     transform: translateY(0.5px);
   }
 

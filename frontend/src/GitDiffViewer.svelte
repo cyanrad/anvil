@@ -18,7 +18,7 @@
   const highlightedHunksByFile = $derived(
     diffs.map((file) => {
       const path = file.path || file.oldPath || '';
-      return (file.hunks ?? []).map((hunk) => highlightHunkLines(hunk.lines ?? [], path));
+      return (file.hunks ?? []).map((hunk) => highlightHunkLines(hunk.lines ?? [], path, file.oldPath || path));
     }),
   );
 

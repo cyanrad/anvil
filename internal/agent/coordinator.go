@@ -739,6 +739,9 @@ func (r *Runner) handleHookPostTool(w http.ResponseWriter, req *http.Request) {
 	payload = r.enrichHookRequest(req, payload)
 	projectFolder := r.projectFolderFor(payload.ProjectID)
 	res := r.coordinator.HandlePostTool(payload, projectFolder)
+	if !payload.Failed && isMutatingFileToolName(payload.ToolName) {
+		r.noteDiagramEdit(payload.ProjectID, payload.RunID, payload.ToolInput)
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -775,7 +778,7 @@ func isMutatingFileToolName(name string) bool {
 		"notebookedit", "notebook_edit", "delete", "delete_file",
 		"write_file", "edit_file", "write_to_file",
 		"replace_file_content", "multi_replace_file_content",
-		"apply_patch", "patch_file":
+		"apply_patch", "applypatch", "patch_file":
 		return true
 	default:
 		return false
@@ -839,6 +842,17 @@ func extractTargetFilePaths(projectFolder string, input map[string]any) []string
 			for _, item := range arr {
 				if s, ok := item.(string); ok {
 					add(s)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"patch", "input", "patchText"} {
+		if patch, ok := input[key].(string); ok {
+			for _, line := range strings.Split(patch, "\n") {
+				for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
+					if file, found := strings.CutPrefix(line, prefix); found {
+						add(file)
+					}
 				}
 			}
 		}

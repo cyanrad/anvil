@@ -58,7 +58,9 @@ export interface AgentStreamEvent {
     | 'pages_changed'
     | 'done'
     | 'error'
-    | 'chat_renamed';
+    | 'chat_renamed'
+    | 'message_summary'
+    | 'computer_use_status';
   stepIndex?: number;
   partId?: string;
   conversationId?: string;
@@ -69,7 +71,7 @@ export interface AgentStreamEvent {
   durationSeconds?: number;
   error?: string;
   approvalId?: string;
-  action?: 'move' | 'delete';
+  action?: 'move' | 'delete' | 'active' | 'idle';
   ticketId?: string;
   ticketTitle?: string;
   targetStatus?: string;

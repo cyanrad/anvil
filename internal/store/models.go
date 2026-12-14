@@ -164,6 +164,7 @@ type Ticket struct {
 	Importance    TicketImportance `json:"importance"`
 	Urgency       TicketUrgency    `json:"urgency"`
 	Description   string           `json:"description"`
+	Images        []ChatAttachment `json:"images,omitempty"`
 	Documentation string           `json:"documentation"`
 	Context       string           `json:"context"`
 	CreatedAt     string           `json:"createdAt"`
@@ -179,6 +180,7 @@ type CreateTicketInput struct {
 	Importance    TicketImportance `json:"importance"`
 	Urgency       TicketUrgency    `json:"urgency"`
 	Description   string           `json:"description"`
+	Images        []ChatAttachment `json:"images,omitempty"`
 	Documentation string           `json:"documentation"`
 	Context       string           `json:"context"`
 }
@@ -190,6 +192,7 @@ type UpdateTicketInput struct {
 	Importance    TicketImportance `json:"importance"`
 	Urgency       TicketUrgency    `json:"urgency"`
 	Description   string           `json:"description"`
+	Images        []ChatAttachment `json:"images,omitempty"` // Omit to retain existing images; [] removes all.
 	Documentation string           `json:"documentation"`
 	Context       string           `json:"context"`
 }
@@ -219,7 +222,7 @@ type ChatSummary struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-// ChatAttachment describes an image attached to a user chat prompt.
+// ChatAttachment describes a project-local file attached to a prompt or task description.
 type ChatAttachment struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -234,6 +237,7 @@ type ChatMessageRecord struct {
 	ChatID          string  `json:"chatId"`
 	Role            string  `json:"role"` // "user" | "assistant"
 	Text            string  `json:"text"`
+	Summary         string  `json:"summary,omitempty"`
 	Thinking        string  `json:"thinking"`
 	ToolsJSON       string  `json:"toolsJson"`
 	PartsJSON       string  `json:"partsJson"`       // ordered text/thinking/tool timeline for assistant messages
@@ -315,6 +319,31 @@ type ProjectChatGroup struct {
 	UnpinnedCount int           `json:"unpinnedCount"`
 }
 
+// ChatSwitchItem is a lightweight chat header for the Ctrl+O quick switcher (title & metadata only, no message content).
+type ChatSwitchItem struct {
+	ID          string `json:"id"`
+	ProjectID   string `json:"projectId"`
+	ProjectName string `json:"projectName"`
+	Title       string `json:"title"`
+	ProviderID  string `json:"providerId"`
+	Pinned      bool   `json:"pinned"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// ChatContentSearchHit is one matching message snippet from searching across all chat threads
+// (user prompts and assistant text replies only, excluding tool calls and thinking tokens).
+type ChatContentSearchHit struct {
+	ChatID      string `json:"chatId"`
+	ChatTitle   string `json:"chatTitle"`
+	ProjectID   string `json:"projectId"`
+	ProjectName string `json:"projectName"`
+	MessageID   string `json:"messageId"`
+	Role        string `json:"role"` // "user" | "assistant"
+	Snippet     string `json:"snippet"`
+	CreatedAt   string `json:"createdAt"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
 // ModelConfig stores the overall default provider/model/effort and per-provider default models/efforts.
 type ModelConfig struct {
 	DefaultProviderID string            `json:"defaultProviderId"`
@@ -322,4 +351,10 @@ type ModelConfig struct {
 	DefaultEffort     string            `json:"defaultEffort"`
 	ProviderDefaults  map[string]string `json:"providerDefaults"`
 	ProviderEfforts   map[string]string `json:"providerEfforts"`
+
+	// Missing preferences retain automatic titles using the overall default.
+	DisableTitleGeneration bool   `json:"disableTitleGeneration,omitempty"`
+	TitleProviderID        string `json:"titleProviderId,omitempty"`
+	TitleModelID           string `json:"titleModelId,omitempty"`
+	TitleEffort            string `json:"titleEffort,omitempty"`
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import IconButton from './IconButton.svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     DeleteTicket,
     ListProjectTickets,
@@ -39,12 +40,14 @@
   let {
     projects,
     selectedProjectId,
+    initialProjectId,
     ticketsRevision = 0,
     onAddProject,
     onOpenTicketChat,
   }: {
     projects: Project[];
     selectedProjectId: string | null;
+    initialProjectId?: string | null;
     ticketsRevision?: number;
     onAddProject: () => void;
     onOpenTicketChat?: (ticket: Ticket) => void;
@@ -70,9 +73,11 @@
   let titleSearchInputEl: HTMLInputElement | undefined = $state();
   let editingTicket = $state<Ticket | null>(null);
   let modalStatus = $state<TicketStatus>(TicketStatus.StatusTodo);
-  let filter = $state<TaskFilterState>(
-    loadTaskFilter(typeof localStorage !== 'undefined' ? localStorage : null),
-  );
+  // Apply the shortcut once so the project chips remain editable.
+  const initialFilter = loadTaskFilter(typeof localStorage !== 'undefined' ? localStorage : null);
+  const shortcutProject = untrack(() => initialProjectId);
+  if (shortcutProject) initialFilter.projectIds = [shortcutProject];
+  let filter = $state<TaskFilterState>(initialFilter);
 
   const projectById = $derived(new Map(projects.map((p) => [p.id, p])));
   const filteredTickets = $derived(filterTickets(tickets, filter, nowMs));
@@ -335,7 +340,7 @@
   {#if projects.length === 0}
     <div class="no-project">
       <p>NO PROJECTS YET</p>
-      <button type="button" class="etched-btn" onclick={onAddProject}>+ ADD PROJECT</button>
+      <IconButton icon="add" label="Add project" onclick={onAddProject} />
     </div>
   {:else}
     <div class="filter-bar" role="region" aria-label="Filter tasks">
@@ -510,7 +515,7 @@
         {#if filterActive}
           <div class="filter-summary">
             <span class="match-count">[ {filteredTickets.length} / {tickets.length} ]</span>
-            <button type="button" class="clear-filters-btn" onclick={clearFilters}>CLEAR</button>
+            <IconButton compact danger icon="clear" label="Clear all task filters" onclick={clearFilters} />
           </div>
         {/if}
       </div>
@@ -678,28 +683,6 @@
     margin-left: auto;
     font-size: 12px;
     color: #f87171;
-  }
-
-  .etched-btn {
-    height: 30px;
-    padding: 0 13px;
-    border-radius: 8px;
-    background: #141417;
-    border: 1px solid rgba(0, 0, 0, 0.55);
-    box-shadow:
-      inset 0 1px 3px rgba(0, 0, 0, 0.55),
-      0 1px 0 rgba(255, 255, 255, 0.06);
-    color: #a1a1aa;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.11em;
-    cursor: pointer;
-    transition: color 160ms ease, text-shadow 160ms ease;
-  }
-
-  .etched-btn:hover {
-    color: #f4f4f5;
-    text-shadow: 0 0 6px rgba(244, 244, 245, 0.35);
   }
 
   .filter-bar {
@@ -901,26 +884,6 @@
     font-variant-numeric: tabular-nums;
     color: #71717a;
     white-space: nowrap;
-  }
-
-  .clear-filters-btn {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 7px;
-    background: transparent;
-    border: 1px solid rgba(248, 113, 113, 0.26);
-    color: #f87171;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.11em;
-    cursor: pointer;
-    transition: border-color 140ms ease, color 140ms ease, text-shadow 140ms ease;
-  }
-
-  .clear-filters-btn:hover {
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.5);
-    text-shadow: 0 0 6px rgba(248, 113, 113, 0.45);
   }
 
   .board {

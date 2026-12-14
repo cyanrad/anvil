@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { Events } from '@wailsio/runtime';
   import {
     AnswerQuestion,
     CancelRun,
+    EnsureThreadOutline,
     GetProviderUsage,
     ResolveApproval,
     StartProjectPrompt,
@@ -15,14 +16,15 @@
     type QuestionAnswerInput,
   } from '../bindings/steel/internal/agent/models.js';
   import {
+    BranchChat,
     GetChat,
     ListChatTickets,
     ListProjectTickets,
     ReplaceChatQueuedMessages,
     RewindChatMessages,
-    SaveChatAttachment,
     SetChatWorkDir,
   } from '../bindings/steel/internal/store/store.js';
+  import { isImageFile, saveAttachmentFile } from './attachmentFiles.js';
   import type {
     ChatAttachment,
     ModelConfig,
@@ -39,10 +41,23 @@
   import AgentSelector from './AgentSelector.svelte';
   import ProviderUsageRing from './ProviderUsageRing.svelte';
   import PromptEditor from './PromptEditor.svelte';
-  import ChatFeed, { type ChatMessage } from './ChatFeed.svelte';
+  import ChatFeed, { type ChatMessage, type EditModelSelection } from './ChatFeed.svelte';
+  import ThreadOutlineRail from './ThreadOutlineRail.svelte';
+  import ImageLightbox from './ImageLightbox.svelte';
   import MessageQueueBar from './MessageQueueBar.svelte';
   import TaskModal from './TaskModal.svelte';
+  import ThreadContentSearchModal from './ThreadContentSearchModal.svelte';
+  import ThreadQuickSwitcher from './ThreadQuickSwitcher.svelte';
+  import {
+    shouldOpenThreadSearchOnCtrlShiftF,
+    shouldOpenThreadSwitcherOnCtrlO,
+  } from './threadSearch.js';
   import { detectTabularFormatFromPath, isTabularAttachment } from './tabular.js';
+  import {
+    applyMessageSummary,
+    buildThreadOutline,
+    needsOutlineBackfill,
+  } from './threadOutline.js';
   import { extractTicketIdsFromText } from './chatActions.js';
   import { restoreMessageParts } from './chatTimeline.js';
   import {
@@ -57,6 +72,7 @@
   } from './chatSessions.js';
   import {
     enqueueMessage,
+    moveQueued,
     removeQueued,
     type QueuedMessage,
   } from './messageQueue.js';
@@ -159,8 +175,15 @@
   const knownTickets = $derived(mergeReferencedTickets(tickets, referencedTickets));
   const messageQueue = $derived(currentSession?.messageQueue ?? []);
   let inspectingTicket = $state<Ticket | null>(null);
+  let contentSearchOpen = $state(false);
+  let quickSwitchOpen = $state(false);
   let refsOpen = $state(true);
+  let chatFeedRef: ChatFeed | undefined = $state();
+  let activeOutlineMsgId = $state<string | null>(null);
+  const outlineRequestedKeys = new Set<string>();
+  const outlineItems = $derived(buildThreadOutline(messages));
   let pendingAttachments = $state<ChatAttachment[]>([]);
+  let previewImage = $state<ChatAttachment | null>(null);
   let uploadingImages = $state(false);
   let draggingImages = $state(false);
   let imageInputEl: HTMLInputElement | undefined = $state();
@@ -186,9 +209,19 @@
       : ('' as EffortLevel),
   );
 
+  const liveRunningChatIds = $derived(runningChatIds(sessions));
+
   // Publish currently running chat IDs so the history drawer can show background activity dots.
   $effect(() => {
-    onRunningChatsChange?.(runningChatIds(sessions));
+    onRunningChatsChange?.(liveRunningChatIds);
+  });
+
+  // Close Home-scoped overlays if the user navigates away from the Home tab.
+  $effect(() => {
+    if (!active) {
+      contentSearchOpen = false;
+      quickSwitchOpen = false;
+    }
   });
 
   // Switch back to the centered Steel home screen (leaving any running chats active in the background).
@@ -347,8 +380,10 @@
           const attachments = isUser ? parseAttachmentsJson(m.attachmentsJson) : [];
           return {
             id: m.id,
+            persistedId: m.id,
             role: isUser ? 'user' : 'assistant',
             text: m.text,
+            summary: isUser ? m.summary || undefined : undefined,
             attachments: attachments.length > 0 ? attachments : undefined,
             parts: isUser ? undefined : restoreMessageParts(m.partsJson, m.toolsJson, m.text, m.thinking),
             providerId: m.providerId || detail.chat.providerId,
@@ -406,19 +441,8 @@
     }
   };
 
-  const isImageFile = (file: File): boolean =>
-    file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(file.name);
-
   const isAttachableFile = (file: File): boolean =>
     isImageFile(file) || isTabularAttachment(file.name, file.type);
-
-  const fileToDataUrl = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-      reader.readAsDataURL(file);
-    });
 
   const attachImageFiles = async (files: File[]): Promise<void> => {
     if (!activeProject) return;
@@ -429,9 +453,7 @@
     try {
       const saved: ChatAttachment[] = [];
       for (const file of valid) {
-        const b64 = await fileToDataUrl(file);
-        const att = await SaveChatAttachment(activeProject.id, file.name || 'image.png', b64);
-        saved.push(att);
+        saved.push(await saveAttachmentFile(activeProject.id, file));
       }
       if (saved.length > 0) {
         pendingAttachments = [...pendingAttachments, ...saved];
@@ -524,8 +546,25 @@
       sessions = dismissApprovalInSessions(sessions, ev.approvalId);
       return;
     }
+    if (ev.kind === 'computer_use_status') {
+      return;
+    }
     if (ev.kind === 'chat_renamed') {
       onHistoryChanged?.();
+      return;
+    }
+    if (ev.kind === 'message_summary' && ev.chatId && ev.partId && ev.delta) {
+      const targetKey = Object.keys(sessions).find((k) => sessions[k]?.chatId === ev.chatId);
+      if (targetKey) {
+        const current = sessions[targetKey];
+        const nextMessages = applyMessageSummary(current.messages, ev.partId, ev.delta);
+        if (nextMessages !== current.messages) {
+          sessions = {
+            ...sessions,
+            [targetKey]: { ...current, messages: nextMessages },
+          };
+        }
+      }
       return;
     }
     if (ev.kind === 'tickets_changed') {
@@ -606,6 +645,24 @@
     });
   });
 
+  // Backfill missing per-message summaries when opening or reaching 5+ messages in a thread.
+  $effect(() => {
+    const chatId = currentSession?.chatId ?? '';
+    if (!chatId || !needsOutlineBackfill(messages)) return;
+    const missingSig = messages
+      .filter((m) => m.role === 'user' && !m.summary)
+      .map((m) => m.persistedId || m.id)
+      .join(',');
+    const reqKey = `${chatId}:${missingSig}`;
+    if (outlineRequestedKeys.has(reqKey)) return;
+    outlineRequestedKeys.add(reqKey);
+    untrack(() => {
+      void EnsureThreadOutline(chatId).catch(() => {
+        outlineRequestedKeys.delete(reqKey);
+      });
+    });
+  });
+
   onMount(() => {
     const off = Events.On('agent:stream', (event) => {
       applyStreamEvent(event.data as AgentStreamEvent);
@@ -652,13 +709,14 @@
   };
 
   // Open a fresh composer without cancelling any background running chats.
+  // Keep draft text and pending attachments intact across home/thread switches.
   const resetChat = (): void => {
     loadChatSeq += 1;
     instantChatSwitch = false;
     viewedSessionKey = null;
     selectedWorkDir = '';
     inspectingTicket = null;
-    pendingAttachments = [];
+    previewImage = null;
     applyDefaultModel();
     onActiveChatChange?.(null);
     requestAnimationFrame(() => editor?.focus());
@@ -714,12 +772,67 @@
     return (window.getSelection()?.toString().length ?? 0) > 0;
   };
 
+  const handleSelectQuickSwitchChat = (chatId: string): void => {
+    quickSwitchOpen = false;
+    void loadChat(chatId);
+  };
+
+  const handleSelectSearchHit = async (chatId: string, messageId: string): Promise<void> => {
+    contentSearchOpen = false;
+    await loadChat(chatId);
+    if (!messageId) return;
+    await tick();
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        chatFeedRef?.scrollToMessage(messageId);
+      });
+    });
+  };
+
   const handleWindowKeydown = (e: KeyboardEvent): void => {
+    const otherModalOpen =
+      inspectingTicket !== null ||
+      previewImage !== null ||
+      (!contentSearchOpen &&
+        !quickSwitchOpen &&
+        document.querySelector('dialog[open], [aria-modal="true"]') !== null);
+
+    const homeShortcutCtx = {
+      active,
+      modalOpen: otherModalOpen,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+      key: e.key,
+      repeat: e.repeat,
+    };
+
+    if (shouldOpenThreadSearchOnCtrlShiftF(homeShortcutCtx)) {
+      e.preventDefault();
+      e.stopPropagation();
+      quickSwitchOpen = false;
+      contentSearchOpen = true;
+      return;
+    }
+
+    if (shouldOpenThreadSwitcherOnCtrlO(homeShortcutCtx)) {
+      e.preventDefault();
+      e.stopPropagation();
+      contentSearchOpen = false;
+      quickSwitchOpen = true;
+      return;
+    }
+
     if (
       shouldCancelOnCtrlC({
         active,
         streaming,
-        modalOpen: inspectingTicket !== null,
+        modalOpen:
+          inspectingTicket !== null ||
+          previewImage !== null ||
+          contentSearchOpen ||
+          quickSwitchOpen,
         hasTextSelection: hasNonEmptySelection(),
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
@@ -825,6 +938,12 @@
       let promoted: ChatSession = {
         ...latest,
         chatId: started.chatId,
+        // Keep optimistic IDs stable for streaming and keyed DOM nodes.
+        messages: latest.messages.map((msg) => {
+          if (msg.id === userMsg.id) return { ...msg, persistedId: started.userMessageId };
+          if (msg.id === assistantMsgId) return { ...msg, persistedId: started.assistantMessageId };
+          return msg;
+        }),
         activeRunId: started.runId,
         starting: false,
         pendingEvents: [],
@@ -888,7 +1007,23 @@
     }
   };
 
-  const handleEditUserMessage = async (messageIndex: number, nextText: string): Promise<void> => {
+  const handleBranchMessage = async (messageId: string): Promise<void> => {
+    const sourceId = currentSession?.chatId;
+    if (!sourceId) return;
+    const seq = loadChatSeq;
+    const branch = await BranchChat(sourceId, messageId);
+    onHistoryChanged?.();
+    // Don't override a newer navigation while the database was copying the thread.
+    if (!active || seq !== loadChatSeq || viewedSessionKey !== sourceId) return;
+    await loadChat(branch.id);
+    if (viewedSessionKey === branch.id) editor?.focus();
+  };
+
+  const handleEditUserMessage = async (
+    messageIndex: number,
+    nextText: string,
+    selection?: EditModelSelection,
+  ): Promise<void> => {
     if (!viewedSessionKey || !activeProject) return;
     const sessionKey = viewedSessionKey;
     const target = sessions[sessionKey];
@@ -900,6 +1035,23 @@
     const attachments = orig.attachments ? [...orig.attachments] : [];
     const trimmed = nextText.trim();
     if (!trimmed && attachments.length === 0) return;
+
+    const targetProviderId = selection?.providerId ?? providerId;
+    const targetModelId = selection?.modelId ?? modelId;
+    const targetModelOpt = providers
+      .find((p) => p.id === targetProviderId)
+      ?.models?.find((m) => m.id === targetModelId);
+    const targetModelName = targetModelOpt?.name ?? targetModelId;
+    const targetEffort: EffortLevel =
+      (targetModelOpt?.efforts?.length ?? 1) > 0
+        ? (selection?.effort ?? effort)
+        : ('' as EffortLevel);
+
+    if (selection) {
+      providerId = targetProviderId;
+      modelId = targetModelId;
+      effort = targetEffort;
+    }
 
     let remainingApprovals = messageIndex === 0 ? [] : target.pendingApprovals;
     if (target.chatId) {
@@ -939,10 +1091,10 @@
       text: trimmed,
       ticketIds: extractTicketIdsFromText(trimmed, knownTickets),
       attachments: attachments.length > 0 ? attachments : undefined,
-      providerId,
-      modelId,
-      modelName: activeModelName,
-      effort: activeEffort,
+      providerId: targetProviderId,
+      modelId: targetModelId,
+      modelName: targetModelName,
+      effort: targetEffort,
     };
     void dispatchPrompt(sessionKey, item);
   };
@@ -1045,33 +1197,20 @@
     editor?.setText(removed.text);
   };
 
-  const removeQueuedMessage = (id: string): void => {
+  const updateViewedQueue = (update: (queue: QueuedMessage[]) => QueuedMessage[]): void => {
     if (!viewedSessionKey) return;
     const target = sessions[viewedSessionKey];
     if (!target) return;
-    const rest = removeQueued(target.messageQueue, id).rest;
+    const next = update(target.messageQueue);
+    if (next === target.messageQueue) return;
     sessions = {
       ...sessions,
-      [viewedSessionKey]: {
-        ...target,
-        messageQueue: rest,
-      },
+      [viewedSessionKey]: { ...target, messageQueue: next },
     };
     persistQueue(
       target.chatId,
-      target.pendingEarlySend ? [target.pendingEarlySend, ...rest] : rest,
+      target.pendingEarlySend ? [target.pendingEarlySend, ...next] : next,
     );
-  };
-
-  const clearQueuedMessages = (): void => {
-    if (!viewedSessionKey) return;
-    const target = sessions[viewedSessionKey];
-    if (!target) return;
-    sessions = {
-      ...sessions,
-      [viewedSessionKey]: { ...target, messageQueue: [] },
-    };
-    persistQueue(target.chatId, target.pendingEarlySend ? [target.pendingEarlySend] : []);
   };
 
 </script>
@@ -1132,36 +1271,47 @@
             fill="none"
             aria-hidden="true"
           >
-            <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
 
-        {#if refsOpen}
-          <ul class="refs-list">
-            {#each referencedTickets as ticket (ticket.id)}
-              {@const st = ticketStatusMeta(ticket.status)}
-              <li class="refs-item">
-                <button
-                  type="button"
-                  class="refs-link"
-                  class:is-closed={ticket.status === 'done' || ticket.status === 'cancelled'}
-                  style="--st-color: {st.color}; --st-glow: {st.glow}"
-                  title={`${ticket.title} — ${st.label}`}
-                  onclick={() => (inspectingTicket = ticket)}
-                >
-                  <span class="refs-bullet" aria-hidden="true"></span>
-                  <span class="refs-label">{ticket.title}</span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
+        <div class="refs-body" inert={!refsOpen} aria-hidden={!refsOpen}>
+          <div class="refs-body-inner">
+            <ul class="refs-list">
+              {#each referencedTickets as ticket, idx (ticket.id)}
+                {@const st = ticketStatusMeta(ticket.status)}
+                <li class="refs-item">
+                  <button
+                    type="button"
+                    class="refs-link"
+                    class:is-closed={ticket.status === 'done' || ticket.status === 'cancelled'}
+                    style="--st-color: {st.color}; --st-glow: {st.glow}; --i: {Math.min(idx, 10)}"
+                    title={`${ticket.title} - ${st.label}`}
+                    onclick={() => (inspectingTicket = ticket)}
+                  >
+                    <span class="refs-bullet" aria-hidden="true"></span>
+                    <span class="refs-label">{ticket.title}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        </div>
       </aside>
+    {/if}
+
+    {#if chatActive && outlineItems.length > 0}
+      <ThreadOutlineRail
+        items={outlineItems}
+        activeMessageId={activeOutlineMsgId}
+        onJump={(id) => chatFeedRef?.scrollToMessage(id)}
+      />
     {/if}
 
     <div class="chat-stage" class:visible={chatActive}>
       {#if chatActive}
         <ChatFeed
+          bind:this={chatFeedRef}
           sessionKey={viewedSessionKey ?? ''}
           {scrollResetNonce}
           projectId={activeProject?.id ?? ''}
@@ -1169,11 +1319,19 @@
           {messages}
           approvals={pendingApprovals}
           tickets={knownTickets}
+          {providers}
+          {providerId}
+          {modelId}
+          {effort}
+          {modelConfig}
           {streaming}
           onResolveApproval={handleResolveApproval}
           onAnswerQuestion={handleAnswerQuestion}
           onInspectTicket={(ticket) => (inspectingTicket = ticket)}
+          onPreviewImage={(attachment) => (previewImage = attachment)}
           onEditUserMessage={handleEditUserMessage}
+          onBranchMessage={handleBranchMessage}
+          onActiveUserMessageChange={(id) => (activeOutlineMsgId = id)}
         />
       {/if}
     </div>
@@ -1190,8 +1348,9 @@
         canEdit={!hasPrompt}
         onSendEarly={sendQueuedEarly}
         onEdit={editQueuedMessage}
-        onRemove={removeQueuedMessage}
-        onClear={clearQueuedMessages}
+        onMove={(id, step) => updateViewedQueue((queue) => moveQueued(queue, id, step))}
+        onRemove={(id) => updateViewedQueue((queue) => removeQueued(queue, id).rest)}
+        onClear={() => updateViewedQueue(() => [])}
       />
 
       <div
@@ -1222,7 +1381,15 @@
                 </div>
               {:else}
                 <div class="att-chip" title={att.name}>
-                  <img src={att.url} alt={att.name} />
+                  <button
+                    type="button"
+                    class="att-preview"
+                    aria-label={`Preview ${att.name}`}
+                    aria-haspopup="dialog"
+                    onclick={() => (previewImage = att)}
+                  >
+                    <img src={att.url} alt={att.name} />
+                  </button>
                   <button
                     type="button"
                     class="att-remove"
@@ -1396,6 +1563,10 @@
   {/if}
 </main>
 
+{#if previewImage}
+  <ImageLightbox attachment={previewImage} onClose={() => (previewImage = null)} />
+{/if}
+
 {#if inspectingTicket && activeProject}
   <TaskModal
     projectId={inspectingTicket.projectId || activeProject.id}
@@ -1409,6 +1580,20 @@
   />
 {/if}
 
+<ThreadContentSearchModal
+  open={contentSearchOpen}
+  onSelectHit={(chatId, messageId) => void handleSelectSearchHit(chatId, messageId)}
+  onClose={() => (contentSearchOpen = false)}
+/>
+
+<ThreadQuickSwitcher
+  open={quickSwitchOpen}
+  activeChatId={currentSession?.chatId ?? null}
+  runningChatIds={liveRunningChatIds}
+  onSelectChat={handleSelectQuickSwitchChat}
+  onClose={() => (quickSwitchOpen = false)}
+/>
+
 <style>
   .home {
     position: relative;
@@ -1421,36 +1606,22 @@
     overflow: hidden;
   }
 
-  /* Collapsible right-side referenced tickets rail pinned cleanly in the right gutter. */
+  /* Boxless etched referenced tickets list carved directly onto the zinc-900 left gutter. */
   .refs-rail {
     position: absolute;
-    top: 12px;
-    right: 16px;
-    width: 215px;
-    max-height: calc(100% - 36px);
+    top: 16px;
+    left: 20px;
+    width: 210px;
+    max-height: calc(100% - 96px);
     z-index: 6;
     display: flex;
     flex-direction: column;
-    border-radius: 12px;
-    background: rgba(20, 20, 23, 0.92);
-    border: 1px solid #09090b;
-    box-shadow:
-      inset 0 2px 5px rgba(0, 0, 0, 0.55),
-      0 1px 0 rgba(255, 255, 255, 0.07),
-      0 10px 24px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(8px);
-    overflow: hidden;
-    transition: width 180ms ease;
-  }
-
-  .refs-rail.collapsed {
-    width: auto;
   }
 
   .refs-toggle {
     flex: 0 0 auto;
     width: 100%;
-    padding: 8px 11px;
+    padding: 2px 2px 6px;
     border: none;
     background: transparent;
     display: flex;
@@ -1459,16 +1630,18 @@
     cursor: pointer;
     user-select: none;
     color: #71717a;
-    transition: color 140ms ease;
+    text-shadow:
+      0 -1px 0 rgba(0, 0, 0, 0.9),
+      0 0.75px 0 rgba(255, 255, 255, 0.1);
+    transition: color 160ms ease, text-shadow 160ms ease;
   }
 
-  .refs-toggle:hover {
+  .refs-toggle:is(:hover, :focus-visible) {
+    outline: none;
     color: #e4e4e7;
-  }
-
-  .refs-toggle:focus-visible {
-    outline: 1px solid rgba(255, 255, 255, 0.22);
-    outline-offset: -2px;
+    text-shadow:
+      0 0 3px rgba(228, 228, 231, 0.32),
+      0 0 7px rgba(161, 161, 170, 0.16);
   }
 
   .refs-title {
@@ -1483,6 +1656,11 @@
     letter-spacing: 0.08em;
     font-variant-numeric: tabular-nums;
     color: #52525b;
+    transition: color 160ms ease;
+  }
+
+  .refs-toggle:is(:hover, :focus-visible) .refs-count {
+    color: #a1a1aa;
   }
 
   .refs-chevron {
@@ -1491,25 +1669,47 @@
     height: 11px;
     color: #52525b;
     transform: rotate(-90deg);
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
   }
 
   .refs-chevron.open {
     transform: rotate(0deg);
   }
 
-  .refs-toggle:hover .refs-chevron {
+  .refs-toggle:is(:hover, :focus-visible) .refs-chevron {
     color: #a1a1aa;
+  }
+
+  .refs-body {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    min-height: 0;
+    transition:
+      grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
+  }
+
+  .refs-rail.collapsed .refs-body {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .refs-body-inner {
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
   .refs-list {
     list-style: none;
     margin: 0;
-    padding: 6px 10px 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 4px 2px 8px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    align-items: flex-start;
+    gap: 8px;
     overflow-y: auto;
     min-height: 0;
   }
@@ -1528,108 +1728,124 @@
   }
 
   .refs-item {
+    width: 100%;
     min-width: 0;
   }
 
   .refs-link {
-    width: 100%;
-    padding: 3px 2px;
+    max-width: 100%;
+    padding: 1px 0;
     border: none;
     background: transparent;
-    display: flex;
-    align-items: flex-start;
+    display: inline-flex;
+    align-items: center;
     gap: 8px;
     text-align: left;
     cursor: pointer;
-    color: #a1a1aa;
-    transition: color 140ms ease, opacity 140ms ease;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    color: #8b8b96;
+    text-shadow:
+      0 -1px 0 rgba(0, 0, 0, 0.85),
+      0 0.75px 0 rgba(255, 255, 255, 0.09);
+    user-select: none;
+    opacity: 0;
+    clip-path: inset(-12px 100% -12px -12px);
+    animation: refs-etch-in 240ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--i) * 40ms) forwards;
+    transition: color 160ms ease, text-shadow 160ms ease, opacity 160ms ease;
+  }
+
+  @keyframes refs-etch-in {
+    from {
+      opacity: 0;
+      clip-path: inset(-12px 100% -12px -12px);
+    }
+    to {
+      opacity: 1;
+      clip-path: inset(-12px -12px -12px -12px);
+    }
   }
 
   .refs-link.is-closed {
-    opacity: 0.62;
+    color: #71717a;
   }
 
   .refs-link:is(:hover, :focus-visible) {
     color: #f4f4f5;
-    opacity: 1;
+    text-shadow:
+      0 0 3px rgba(244, 244, 245, 0.3),
+      0 0 7px rgba(161, 161, 170, 0.16);
     outline: none;
   }
 
   .refs-bullet {
     width: 5px;
     height: 5px;
-    margin-top: 5px;
     flex: 0 0 auto;
     border-radius: 50%;
     background: var(--st-color);
-    box-shadow: 0 0 5px var(--st-glow);
+    opacity: 0.85;
+    box-shadow: 0 0 4px var(--st-glow);
+    transition: opacity 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+
+  .refs-link:is(:hover, :focus-visible) .refs-bullet {
+    opacity: 1;
+    box-shadow:
+      0 0 4px var(--st-color),
+      0 0 8px var(--st-glow);
   }
 
   .refs-label {
     min-width: 0;
-    font-size: 11.5px;
-    font-weight: 450;
-    line-height: 1.35;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  /* Below 1240px the right gutter is narrower than the 215px rail, so dock it cleanly in-flow above the chat. */
+  /* Below 1240px the side gutters are narrower than 210px, so dock cleanly in-flow as a horizontal etched list. */
   @media (max-width: 1239px) {
-    .refs-rail,
-    .refs-rail.collapsed {
+    .refs-rail {
       position: relative;
       top: auto;
-      right: auto;
+      left: auto;
       flex: 0 0 auto;
       width: min(740px, 100%);
-      max-height: 156px;
-      margin-bottom: 8px;
+      max-height: 120px;
+      margin-bottom: 6px;
       z-index: 2;
-      backdrop-filter: none;
-      box-shadow:
-        inset 0 2px 5px rgba(0, 0, 0, 0.5),
-        0 1px 0 rgba(255, 255, 255, 0.07);
     }
 
     .refs-list {
       flex-direction: row;
       flex-wrap: wrap;
-      gap: 6px;
-      padding: 7px 10px 9px;
-      max-height: 112px;
+      gap: 8px 14px;
+      padding: 2px 2px 6px;
+      max-height: 82px;
     }
 
     .refs-item {
-      flex: 0 1 auto;
-      max-width: 100%;
-    }
-
-    .refs-link {
       width: auto;
       max-width: 100%;
-      padding: 3px 8px 3px 7px;
-      border-radius: 6px;
-      background: #1c1c20;
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      align-items: center;
-      gap: 6px;
-      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
-    }
-
-    .refs-link:is(:hover, :focus-visible) {
-      background: #24242a;
-      border-color: rgba(255, 255, 255, 0.14);
-    }
-
-    .refs-bullet {
-      margin-top: 0;
     }
 
     .refs-label {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 240px;
+      max-width: 220px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .refs-link {
+      animation: none;
+      opacity: 1;
+      clip-path: none;
+    }
+
+    .refs-body,
+    .refs-chevron {
+      transition: none;
     }
   }
 
@@ -1887,7 +2103,19 @@
     flex: 0 0 auto;
   }
 
-  .att-chip img {
+  .att-preview {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    border-radius: inherit;
+    background: transparent;
+    cursor: zoom-in;
+    outline-offset: -2px;
+  }
+
+  .att-preview img {
     width: 100%;
     height: 100%;
     object-fit: cover;

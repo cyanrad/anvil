@@ -1,4 +1,5 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { onDestroy, onMount, untrack } from 'svelte';
   import {
     DeleteProjectPage,
@@ -17,6 +18,7 @@
     type PageHistory,
   } from './pageHistory.js';
   import MarkdownLiveEditor from './MarkdownLiveEditor.svelte';
+  import ArchitectureDiagram from './ArchitectureDiagram.svelte';
   import DocHistoryDrawer from './DocHistoryDrawer.svelte';
   import FindBar from './FindBar.svelte';
   import {
@@ -39,6 +41,7 @@
   let draftTitle = $state('');
   let draftContent = $state('');
   let filesOpen = $state(true);
+  let diagramOpen = $state(false);
   let recentPageIds = $state<string[]>([]);
   let navHistory = $state<PageHistory>(createPageHistory());
   let quickSwitchOpen = $state(false);
@@ -170,6 +173,7 @@
   };
 
   const selectPage = async (page: ProjectPage, pushToHistory = true): Promise<void> => {
+    diagramOpen = false;
     if (page.id === activePageId) {
       recordVisit(project.id, page.id);
       if (pushToHistory) {
@@ -205,8 +209,9 @@
       const list = (await ListProjectPages(pid)) ?? [];
       if (seq !== loadSeq) return;
       pages = list;
+      const preferredId = keepActiveId || recentPageIds[0];
       const desired =
-        (keepActiveId ? list.find((p) => p.id === keepActiveId) : undefined) ??
+        list.find((p) => p.id === preferredId) ??
         list.find((p) => p.isIndex) ??
         list[0] ??
         null;
@@ -255,6 +260,7 @@
 
     if (pid !== loadedProjectId) {
       loadedProjectId = pid;
+      diagramOpen = false;
       recentPageIds = loadRecentVisits(pid);
       navHistory = createPageHistory();
       quickSwitchOpen = false;
@@ -266,6 +272,7 @@
   });
 
   onDestroy(() => {
+    loadSeq += 1;
     void flushSave();
   });
 
@@ -290,6 +297,7 @@
   };
 
   const handleOpenWikiLink = async (targetTitle: string): Promise<void> => {
+    diagramOpen = false;
     const trimmed = targetTitle.trim();
     if (!trimmed) return;
 
@@ -325,6 +333,7 @@
   };
 
   const createNewPage = async (): Promise<void> => {
+    diagramOpen = false;
     loadSeq += 1;
     await flushSave();
     let title = 'Untitled';
@@ -535,6 +544,15 @@
   };
 
   const handleKeydown = (e: KeyboardEvent): void => {
+    if (diagramOpen && !quickSwitchOpen) {
+      if (document.querySelector('dialog[open]')) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        diagramOpen = false;
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && ['h', 'f'].includes(e.key.toLowerCase())) return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
       e.preventDefault();
       e.stopPropagation();
@@ -648,6 +666,7 @@
         const next = remaining.find((p) => p.isIndex) ?? remaining[0] ?? null;
         if (next) {
           activePageId = next.id;
+          recordVisit(project.id, next.id);
           draftTitle = next.title;
           draftContent = next.content;
           navHistory = pushPageHistory(navHistory, next.id);
@@ -689,7 +708,7 @@
       {#if filesOpen}
         <nav class="page-list">
           {#each pages as p (p.id)}
-            <div class="page-row" class:active={p.id === activePageId}>
+            <div class="page-row" class:active={!diagramOpen && p.id === activePageId}>
               <button
                 type="button"
                 class="page-select"
@@ -721,8 +740,12 @@
       {/if}
     </aside>
 
-    <section class="editor-pane">
-      {#if activePage}
+    <section class="editor-pane" class:diagram={diagramOpen}>
+      {#if diagramOpen}
+        {#key project.id}
+          <ArchitectureDiagram projectId={project.id} onClose={() => (diagramOpen = false)} />
+        {/key}
+      {:else if activePage}
         <div class="doc-shell">
           <div class="doc-header">
             <div class="doc-nav" role="group" aria-label="Page history navigation">
@@ -782,20 +805,27 @@
               onblur={() => void flushSave()}
             />
             <button
-              type="button"
-              class="history-btn"
-              title="Documentation edit history (Ctrl+Shift+H)"
-              aria-label="Open documentation edit history"
-              onclick={() => void openDocHistory()}
+              class="diagram-toggle"
+              title="Open the project architecture diagram"
+              onclick={() => {
+                closeDocFind(false);
+                void flushSave();
+                diagramOpen = true;
+              }}
             >
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="4.25" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
-                <circle cx="4.25" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
-                <circle cx="11.75" cy="6.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
-                <path d="M4.25 5.25v5.5M11.75 8.25c0 2.2-2.2 2.75-7.5 2.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                <path d="M8 6v3H3v2m5-2h5v2" />
+                <rect x="5" y="1" width="6" height="5" rx="1" />
+                <rect x="1" y="11" width="4" height="4" rx="1" />
+                <rect x="11" y="11" width="4" height="4" rx="1" />
               </svg>
-              <span>HISTORY</span>
+              Architecture
             </button>
+            <IconButton
+              icon="history"
+              label="Open documentation edit history (Ctrl+Shift+H)"
+              onclick={() => void openDocHistory()}
+            />
           </div>
 
           <div class="doc-editor-stage">
@@ -1185,6 +1215,25 @@
     overflow: hidden;
   }
 
+  .editor-pane.diagram {
+    padding: 14px 16px;
+  }
+
+  .diagram-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px;
+    border: 1px solid #3f3f46;
+    border-radius: 7px;
+    background: #232327;
+    color: #d4d4d8;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .diagram-toggle:hover { background: #303036; color: white; }
+
   .doc-shell {
     width: min(840px, 100%);
     min-height: 0;
@@ -1257,47 +1306,6 @@
   .nav-arrow-btn:disabled {
     opacity: 0.3;
     cursor: default;
-  }
-
-  .history-btn {
-    flex: 0 0 auto;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 7px;
-    background: #141417;
-    border: 1px solid #09090b;
-    box-shadow:
-      inset 0 1px 3px rgba(0, 0, 0, 0.5),
-      0 1px 0 rgba(255, 255, 255, 0.06);
-    color: #a1a1aa;
-    font: inherit;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.14em;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-    user-select: none;
-    transition:
-      color 140ms ease,
-      border-color 140ms ease,
-      background-color 140ms ease;
-  }
-
-  .history-btn svg {
-    width: 13px;
-    height: 13px;
-  }
-
-  .history-btn:hover {
-    color: #f4f4f5;
-    background: #1b1b20;
-    border-color: rgba(255, 255, 255, 0.14);
-  }
-
-  .history-btn:active {
-    transform: translateY(0.5px);
   }
 
   .doc-title {

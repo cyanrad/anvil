@@ -260,6 +260,14 @@ func inspectClaudeExtensions(home string) ProviderExtensions {
 	return res
 }
 
+func isInternalSteelMCPName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == mcpServerName || lower == mcpComputerServerName {
+		return true
+	}
+	return strings.HasPrefix(lower, "plugin-") && strings.HasSuffix(lower, "-"+mcpServerName)
+}
+
 func parseClaudeMCPList(raw string) []MCPServerInfo {
 	var out []MCPServerInfo
 	for _, line := range strings.Split(stripANSI(raw), "\n") {
@@ -272,7 +280,7 @@ func parseClaudeMCPList(raw string) []MCPServerInfo {
 			continue
 		}
 		name := strings.TrimSpace(trimmed[:colonIdx])
-		if strings.EqualFold(name, mcpServerName) {
+		if isInternalSteelMCPName(name) {
 			continue
 		}
 		rest := strings.TrimSpace(trimmed[colonIdx+2:])
@@ -473,8 +481,7 @@ func parseCursorMCPList(raw string) []MCPServerInfo {
 			continue
 		}
 		name := strings.TrimSpace(trimmed[:colonIdx])
-		lowerName := strings.ToLower(name)
-		if lowerName == mcpServerName || (strings.HasPrefix(lowerName, "plugin-") && strings.HasSuffix(lowerName, "-"+mcpServerName)) {
+		if isInternalSteelMCPName(name) {
 			continue
 		}
 		detail := strings.TrimSpace(trimmed[colonIdx+1:])
@@ -593,7 +600,7 @@ func inspectGeminiExtensions(home string) ProviderExtensions {
 
 	// Merge any config MCPs not returned by CLI.
 	for _, m := range configMCPs {
-		if strings.EqualFold(m.Name, mcpServerName) {
+		if isInternalSteelMCPName(m.Name) {
 			continue
 		}
 		if _, exists := seenMCP[strings.ToLower(m.Name)]; exists {
@@ -647,7 +654,7 @@ func parseAgyMCPList(raw string) []MCPServerInfo {
 			continue
 		}
 		name := fields[0]
-		if strings.EqualFold(name, mcpServerName) {
+		if isInternalSteelMCPName(name) {
 			continue
 		}
 		transport := strings.ToLower(fields[1])
@@ -747,7 +754,7 @@ func readMCPConfigFile(path, source string) map[string]MCPServerInfo {
 		return out
 	}
 	for name, srv := range root.MCPServers {
-		if strings.EqualFold(name, mcpServerName) {
+		if isInternalSteelMCPName(name) {
 			continue
 		}
 		target := strings.TrimSpace(srv.URL)

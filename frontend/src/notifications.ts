@@ -39,6 +39,26 @@ const MAX_PASSIVE_NOTIFICATIONS = 40;
 export const isActionableNotification = (item: AppNotification): boolean =>
   item.kind === 'approval' || item.kind === 'question';
 
+// Home only forwards completion when the queue drains. Remember Done requests
+// until then, even if the user answers them or switches chats before completion.
+export const shouldSkipNotification = (
+  ev: AgentStreamEvent,
+  visibleChatId: string | null,
+  doneApprovalChats: Set<string>,
+): boolean => {
+  if (ev.kind === 'approval_resolved' || ev.kind === 'question_resolved') return false;
+  const chatId = ev.chatId?.trim();
+  if (!chatId) return false;
+  if (ev.kind === 'approval_request' && ev.approvalId && ev.action === 'move' && ev.targetStatus === 'done') {
+    doneApprovalChats.add(chatId);
+  }
+  if (ev.kind === 'done' || ev.kind === 'error') {
+    const hadDoneRequest = doneApprovalChats.delete(chatId);
+    if (ev.kind === 'done' && hadDoneRequest) return true;
+  }
+  return chatId === visibleChatId;
+};
+
 const trimPassive = (list: AppNotification[]): AppNotification[] => {
   let passiveSeen = 0;
   const out: AppNotification[] = [];
@@ -138,7 +158,10 @@ export const applyStreamEventToNotifications = (
   }
 
   if (ev.kind === 'done' && chatId) {
-    if (meta.hasQueuedMessages) {
+    // Also cover unresolved approvals restored from storage or earlier turns.
+    if (meta.hasQueuedMessages || list.some((n) =>
+      n.chatId === chatId && n.kind === 'approval' && n.action === 'move' && n.targetStatus === 'done'
+    )) {
       return [...list];
     }
     const id = `d:${ev.runId || `${chatId}-${nowMs}`}`;

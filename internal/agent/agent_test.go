@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -180,6 +181,28 @@ func TestParseCursorStreamLine(t *testing.T) {
 	}
 }
 
+func TestClaudeBranchUsesFinalTopLevelAssistantUUID(t *testing.T) {
+	var point string
+	for _, line := range []string{
+		`{"type":"assistant","uuid":"tool","message":{"content":[{"type":"tool_use"}]}}`,
+		`{"type":"assistant","uuid":"reply","message":{"content":[{"type":"text","text":"Done"}]}}`,
+		`{"type":"assistant","uuid":"nested","parent_tool_use_id":"tool","message":{"content":[]}}`,
+		`{"type":"result","uuid":"result","result":"Done"}`,
+	} {
+		parseProviderStreamLines("claude", "run", line, &point)
+	}
+	want := []string{"--resume", "original", "--fork-session", "--resume-session-at", "reply"}
+	if got := claudeSessionArgs("", "original", point); !slices.Equal(got, want) {
+		t.Fatalf("wrong fork: %v", got)
+	}
+	if args := claudeSessionArgs("", "original", ""); len(args) != 0 {
+		t.Fatalf("must not resume the source without an exact cutoff: %v", args)
+	}
+	if args := claudeSessionArgs("child", "", ""); !slices.Equal(args, []string{"--resume", "child"}) {
+		t.Fatalf("subsequent turns should resume only the child: %v", args)
+	}
+}
+
 func TestClaudeInterleavedTimelineAndParallelTools(t *testing.T) {
 	lines := []string{
 		`{"type":"stream_event","session_id":"s1","event":{"type":"content_block_start"}}`,
@@ -197,7 +220,7 @@ func TestClaudeInterleavedTimelineAndParallelTools(t *testing.T) {
 
 	tl := newTimeline()
 	for _, line := range lines {
-		events, _ := parseProviderStreamLines("claude", "r1", line)
+		events, _ := parseProviderStreamLines("claude", "r1", line, nil)
 		for _, ev := range events {
 			switch ev.Kind {
 			case "block_start":
@@ -253,27 +276,27 @@ func TestIgnoredStreamJSONNotTreatedAsRawAndAPIErrorExtracted(t *testing.T) {
 		{"gemini", `{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response"}}`},
 	}
 	for _, tc := range ignored {
-		events, isJSON := parseProviderStreamLines(tc.provider, "r1", tc.line)
+		events, isJSON := parseProviderStreamLines(tc.provider, "r1", tc.line, nil)
 		if len(events) != 0 || !isJSON {
 			t.Fatalf("parseProviderStreamLines(%s) = (%+v, %v), want (nil, true)", tc.provider, events, isJSON)
 		}
 	}
 
 	// Plain-text non-JSON lines must still report isStreamJSON=false.
-	if events, isJSON := parseProviderStreamLines("claude", "r1", "fatal: authentication required"); len(events) != 0 || isJSON {
+	if events, isJSON := parseProviderStreamLines("claude", "r1", "fatal: authentication required", nil); len(events) != 0 || isJSON {
 		t.Fatalf("expected plain text line to report isStreamJSON=false, got (%+v, %v)", events, isJSON)
 	}
 
 	// Claude synthetic assistant API error message (e.g. 5-hour usage limit) must produce a clean error event.
 	rateLimitLine := `{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 3pm (Asia/Dubai)"}]},"session_id":"s1","error":"rate_limit","is_api_error_message":true}`
-	events, isJSON := parseProviderStreamLines("claude", "r1", rateLimitLine)
+	events, isJSON := parseProviderStreamLines("claude", "r1", rateLimitLine, nil)
 	if !isJSON || len(events) != 1 || events[0].Kind != "error" || events[0].Error != "You've hit your 5-hour limit · resets 3pm (Asia/Dubai)" {
 		t.Fatalf("unexpected rate limit parse result: events=%+v isJSON=%v", events, isJSON)
 	}
 
 	// Gemini result with ERROR status must emit an error event.
 	geminiErrLine := `{"event":"result","result":{"conversation_id":"c1","status":"ERROR","response":"quota exceeded"}}`
-	events, isJSON = parseProviderStreamLines("gemini", "r1", geminiErrLine)
+	events, isJSON = parseProviderStreamLines("gemini", "r1", geminiErrLine, nil)
 	if !isJSON || len(events) != 1 || events[0].Kind != "error" || events[0].Error != "quota exceeded" {
 		t.Fatalf("unexpected gemini error parse result: events=%+v isJSON=%v", events, isJSON)
 	}

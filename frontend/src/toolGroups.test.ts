@@ -22,12 +22,15 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
 
 // 1. Normalizes equivalent tool names across Claude, Cursor, and Gemini.
 {
-  eq(normalizeToolMeta('Read'), { key: 'read', singular: 'read', plural: 'reads' }, 'Claude Read');
-  eq(normalizeToolMeta('view_file'), { key: 'read', singular: 'read', plural: 'reads' }, 'Gemini view_file');
-  eq(normalizeToolMeta('read'), { key: 'read', singular: 'read', plural: 'reads' }, 'Cursor read');
-  eq(normalizeToolMeta('StrReplace'), { key: 'edit', singular: 'edit', plural: 'edits' }, 'StrReplace');
-  eq(normalizeToolMeta('Bash'), { key: 'command', singular: 'command', plural: 'commands' }, 'Bash');
-  eq(normalizeToolMeta('run_command'), { key: 'command', singular: 'command', plural: 'commands' }, 'Gemini run_command');
+  eq(normalizeToolMeta('Read'), { key: 'read', singular: 'Read', plural: 'Reads' }, 'Claude Read');
+  eq(normalizeToolMeta('view_file'), { key: 'read', singular: 'Read', plural: 'Reads' }, 'Gemini view_file');
+  eq(normalizeToolMeta('read'), { key: 'read', singular: 'Read', plural: 'Reads' }, 'Cursor read');
+  eq(normalizeToolMeta('StrReplace'), { key: 'edit', singular: 'Edit', plural: 'Edits' }, 'StrReplace');
+  eq(normalizeToolMeta('Bash'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Bash');
+  eq(normalizeToolMeta('run_command'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Gemini run_command');
+  eq(normalizeToolMeta('webSearch').plural, 'Web Searches', 'multi-word plural');
+  eq(normalizeToolMeta('find-by-name').singular, 'File Lookup', 'multi-word singular');
+  eq(normalizeToolMeta(undefined).singular, 'Tool', 'fallback category');
   eq(
     normalizeToolMeta('steel:get_project_page'),
     {
@@ -80,14 +83,14 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   eq(grouped[2].kind, 'tool_group', '2 reads grouped');
   if (grouped[2].kind === 'tool_group') {
     eq(grouped[2].count, 2, 'consecutive Read + view_file collapse into 2 reads');
-    eq(grouped[2].label, 'reads', 'plural label');
+    eq(grouped[2].label, 'Reads', 'plural label');
     eq(grouped[2].parts.length, 2, 'contains exact 2 read requests');
   }
   eq(grouped[3].kind, 'part', 'second thinking stays in chronological order');
   eq(grouped[4].kind, 'tool_group', '1 search grouped');
   if (grouped[4].kind === 'tool_group') {
     eq(grouped[4].count, 1, 'singular search count');
-    eq(grouped[4].label, 'search', 'singular search label');
+    eq(grouped[4].label, 'Search', 'singular search label');
   }
   eq(grouped[5].kind, 'tool_group', 'MCP call grouped');
   if (grouped[5].kind === 'tool_group') {
@@ -130,7 +133,7 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   if (eightOut[0].kind === 'activity_section') {
     eq(eightOut[0].id, 'section-th-1', 'section id anchored to first part');
     eq(eightOut[0].count, 9, 'outer count sums all 9 underlying tool calls');
-    eq(eightOut[0].label, 'tool calls', 'outer label is "tool calls"');
+    eq(eightOut[0].label, 'Tool Calls', 'outer label is title cased');
     eq(eightOut[0].running, true, 'outer section reflects running child tool');
     eq(eightOut[0].items.length, 8, 'expands into the 8 Level-1 bullets');
 
@@ -139,13 +142,13 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
     eq(eightOut[0].items[1].kind, 'tool_group', 'child 1 is 2 reads');
     if (eightOut[0].items[1].kind === 'tool_group') {
       eq(eightOut[0].items[1].count, 2, 'child 1 has 2 reads');
-      eq(eightOut[0].items[1].label, 'reads', 'child 1 label is reads');
+      eq(eightOut[0].items[1].label, 'Reads', 'child 1 label is Reads');
       eq(eightOut[0].items[1].parts.map((p) => p.id), ['r1', 'r2'], 'child 1 expands into exact read requests');
     }
     eq(eightOut[0].items[3].kind, 'tool_group', 'child 3 is 2 edits');
     if (eightOut[0].items[3].kind === 'tool_group') {
       eq(eightOut[0].items[3].count, 2, 'child 3 has 2 edits');
-      eq(eightOut[0].items[3].label, 'edits', 'child 3 label is edits');
+      eq(eightOut[0].items[3].label, 'Edits', 'child 3 label is Edits');
       eq(eightOut[0].items[3].parts.map((p) => p.id), ['e1', 'e2'], 'child 3 expands into exact edit requests');
     }
     eq(eightOut[0].items[7].kind, 'tool_group', 'child 7 is trailing 2 reads');
@@ -184,6 +187,27 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   }
 
   eq(formatDisplayToolName('getMcpTools'), 'Get MCP Tools', 'humanizes camelCase tool names');
+}
+
+// 5. Cards and groups agree across provider spellings without rewriting the original call.
+{
+  for (const name of ['get_mcp_tool', 'get-mcp-tool', 'getMCPTool', 'GetMcpTool', 'GET_MCP_TOOL', 'Get MCP Tool']) {
+    eq(formatDisplayToolName(name), 'Get MCP Tool', `display ${name}`);
+  }
+  eq(formatDisplayToolName('thinking'), 'Thinking', 'plain lowercase');
+  eq(formatDisplayToolName('ReadFile'), 'Read File', 'PascalCase tool');
+  eq(formatDisplayToolName('fetchHTTPResponse'), 'Fetch HTTP Response', 'acronym followed by a word');
+  eq(formatDisplayToolName('mcp__steel__getMCPTool'), 'Steel • Get MCP Tool', 'MCP namespace');
+  eq(formatDisplayToolName('mcp__steel__computer_click'), 'Computer Use • Click', 'Claude computer_click');
+  eq(formatDisplayToolName('steel_computer:computer_screenshot'), 'Computer Use • Screenshot', 'Gemini computer_screenshot');
+  eq(formatDisplayToolName('plugin-steel-steel:computer_type'), 'Computer Use • Type', 'Cursor computer_type');
+  const calls = [makeTool('t1', 1, 'get_mcp_tool'), makeTool('t2', 2, 'getMcpTool')];
+  const grouped = groupDisplayParts(calls);
+  eq(grouped.length, 1, 'matching labels group together');
+  const first = grouped[0];
+  if (first.kind !== 'tool_group') throw new Error('expected tool group');
+  eq(first.label, 'Get MCP Tool', 'group matches expanded cards');
+  eq(first.parts[0].tool?.name, 'get_mcp_tool', 'raw provider name stays intact');
 }
 
 console.log('toolGroups tests passed');

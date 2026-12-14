@@ -8,6 +8,7 @@
     TicketStatus,
     TicketImportance,
     TicketUrgency,
+    type ChatAttachment,
     type Project,
     type Ticket,
   } from '../bindings/steel/internal/store/models.js';
@@ -16,6 +17,9 @@
     IMPORTANCE_OPTIONS,
     URGENCY_OPTIONS,
   } from './taskMeta.js';
+  import { isImageFile, saveAttachmentFile } from './attachmentFiles.js';
+  import IconButton from './IconButton.svelte';
+  import ImageLightbox from './ImageLightbox.svelte';
 
   let {
     projectId,
@@ -39,6 +43,12 @@
   let importance = $state<TicketImportance>(TicketImportance.ImportanceValuable);
   let urgency = $state<TicketUrgency>(TicketUrgency.UrgencyLater);
   let description = $state('');
+  type DraftImage = { file: File; url: string; name: string; saved?: { projectId: string; image: ChatAttachment } };
+  let images = $state<(ChatAttachment | DraftImage)[]>([]);
+  let imagesChanged = $state(false);
+  let preview = $state<ChatAttachment | DraftImage | null>(null);
+  let picker: HTMLInputElement;
+  let dragging = $state(false);
 
   let saving = $state(false);
   let error = $state('');
@@ -62,12 +72,56 @@
     importance = ticket?.importance ?? TicketImportance.ImportanceValuable;
     urgency = ticket?.urgency ?? TicketUrgency.UrgencyLater;
     description = ticket?.description ?? '';
+    images = [...(ticket?.images ?? [])];
+    imagesChanged = false;
+    preview = null;
     error = '';
+    return () => {
+      for (const image of images) {
+        if ('file' in image) URL.revokeObjectURL(image.url);
+      }
+    };
   });
 
   onMount(() => {
     titleInput?.focus();
   });
+
+  function addImages(files: FileList) {
+    if (saving) return;
+    error = '';
+    for (const file of files) {
+      if (!isImageFile(file) || !file.size || file.size > 20 * 1024 * 1024) {
+        error = `Cannot attach ${file.name}. Choose an image up to 20 MB.`;
+        continue;
+      }
+      images.push({ file, url: URL.createObjectURL(file), name: file.name || 'image.png' });
+      imagesChanged = true;
+    }
+  }
+
+  function removeImage(index: number) {
+    const [image] = images.splice(index, 1);
+    if ('file' in image) URL.revokeObjectURL(image.url);
+    imagesChanged = true;
+  }
+
+  // Wait for the final project selection and reuse completed uploads if saving is retried.
+  async function saveImages(projectId: string) {
+    if (!imagesChanged) return undefined;
+    const saved: ChatAttachment[] = [];
+    for (const image of images) {
+      if ('file' in image) {
+        if (image.saved?.projectId !== projectId) {
+          image.saved = { projectId, image: await saveAttachmentFile(projectId, image.file) };
+        }
+        saved.push(image.saved.image);
+      } else {
+        saved.push(image);
+      }
+    }
+    return saved;
+  }
 
   const save = async (): Promise<void> => {
     const trimmed = title.trim();
@@ -80,25 +134,19 @@
     saving = true;
     error = '';
     try {
+      const destination = targetProjectId || projectId;
+      const fields = { title: trimmed, status, importance, urgency, description, images: await saveImages(destination) };
       const saved = ticket
         ? await UpdateTicket(ticket.id, {
+            ...fields,
             parentId: ticket.parentId,
-            title: trimmed,
-            status,
-            importance,
-            urgency,
-            description,
             documentation: ticket.documentation,
             context: ticket.context,
           })
         : await CreateTicket({
-            projectId: targetProjectId || projectId,
+            ...fields,
+            projectId: destination,
             parentId: null,
-            title: trimmed,
-            status,
-            importance,
-            urgency,
-            description,
             documentation: '',
             context: '',
           });
@@ -255,14 +303,69 @@
         </div>
       </div>
 
-      <textarea
-        class="etched area"
-        rows={3}
-        bind:value={description}
-        placeholder="Description (optional)"
-        aria-label="Task description"
-        disabled={saving}
-      ></textarea>
+      <div
+        class="etched description"
+        class:dragging
+        role="group"
+        aria-label="Description and images"
+        ondragover={(e) => {
+          if (!e.dataTransfer?.types.includes('Files')) return;
+          e.preventDefault();
+          dragging = !saving;
+        }}
+        ondragleave={(e) => {
+          if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) dragging = false;
+        }}
+        ondrop={(e) => {
+          dragging = false;
+          if (!e.dataTransfer?.files.length) return;
+          e.preventDefault();
+          e.stopPropagation();
+          addImages(e.dataTransfer.files);
+        }}
+      >
+        <textarea
+          class="area"
+          rows={3}
+          bind:value={description}
+          placeholder="Description (optional) · Paste or drop images"
+          aria-label="Task description"
+          disabled={saving}
+          onpaste={(e) => {
+            if (!e.clipboardData?.files.length) return;
+            e.preventDefault();
+            e.stopPropagation();
+            addImages(e.clipboardData.files);
+          }}
+        ></textarea>
+        <input
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp"
+          multiple hidden
+          bind:this={picker}
+          onchange={() => {
+            if (picker.files) addImages(picker.files);
+            picker.value = '';
+          }}
+        />
+        <div class="attach">
+          <IconButton icon="add" label="Attach images" compact led disabled={saving} onclick={() => picker.click()} />
+        </div>
+        {#if images.length}
+          <div class="images">
+            {#each images as image, i (image.url)}
+              <div class="thumbnail">
+                <button type="button" class="preview" aria-label={`Preview ${image.name}`} title={image.name}
+                  onclick={() => (preview = image)}>
+                  <img src={image.url} alt={image.name} draggable="false" />
+                </button>
+                <button type="button" class="remove" aria-label={`Remove ${image.name}`} title="Remove image"
+                  disabled={saving} onclick={() => removeImage(i)}>×</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
 
       {#if error}
         <p class="error" role="alert">{error}</p>
@@ -270,6 +373,10 @@
     </form>
   </div>
 </div>
+
+{#if preview}
+  <ImageLightbox attachment={preview} onClose={() => (preview = null)} />
+{/if}
 
 <style>
   .backdrop {
@@ -415,14 +522,81 @@
     outline: none;
   }
 
-  .etched::placeholder {
-    color: #3f3f46;
+  .etched::placeholder, .area::placeholder {
+    color: #71717a;
+  }
+
+  .description {
+    position: relative;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .description.dragging {
+    border-color: #a1a1aa;
   }
 
   .area {
+    display: block;
+    width: 100%;
+    padding: 11px 40px 11px 14px;
+    border: none;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    color: inherit;
     resize: vertical;
     min-height: 82px;
     max-height: 55vh;
+  }
+
+  .attach {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+  }
+
+  .images {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    padding: 8px 14px 12px;
+  }
+
+  .thumbnail {
+    position: relative;
+    flex: none;
+  }
+
+  .preview, .preview img {
+    display: block;
+    width: 54px;
+    height: 54px;
+    object-fit: cover;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    background: transparent;
+    cursor: zoom-in;
+  }
+
+  .remove {
+    position: absolute;
+    right: -6px;
+    top: -6px;
+    width: 19px;
+    height: 19px;
+    padding: 0;
+    border: 1px solid #52525b;
+    border-radius: 50%;
+    background: var(--bg);
+    color: #e4e4e7;
+    cursor: pointer;
+  }
+
+  .remove:is(:hover, :focus-visible) {
+    color: #f87171;
+    text-shadow: 0 0 6px currentColor;
   }
 
   /* Three vertical columns for Status, Importance, and Urgency. */

@@ -15,6 +15,7 @@ const agySteelHookName = "steel-lock"
 var (
 	agyMCPMu        sync.Mutex
 	agyActiveRuns   = map[string]struct{}{}
+	agyComputerRuns = map[string]struct{}{}
 	agyConfigPathFn = defaultAgyMCPConfigPath
 	agyHooksPathFn  = defaultAgyHooksConfigPath
 )
@@ -36,7 +37,11 @@ func defaultAgyHooksConfigPath() (string, error) {
 }
 
 func buildMCPEndpointURL(bridgeURL, projectID, runID, chatID string) string {
-	base := strings.TrimRight(strings.TrimSpace(bridgeURL), "/") + "/mcp"
+	return buildMCPEndpointURLWithOptions(bridgeURL, "/mcp", projectID, runID, chatID, false)
+}
+
+func buildMCPEndpointURLWithOptions(bridgeURL, path, projectID, runID, chatID string, computerUse bool) string {
+	base := strings.TrimRight(strings.TrimSpace(bridgeURL), "/") + path
 	q := url.Values{}
 	if projectID != "" {
 		q.Set("projectId", projectID)
@@ -47,6 +52,9 @@ func buildMCPEndpointURL(bridgeURL, projectID, runID, chatID string) string {
 	if chatID != "" {
 		q.Set("chatId", chatID)
 	}
+	if computerUse {
+		q.Set("computerUse", "1")
+	}
 	if encoded := q.Encode(); encoded != "" {
 		return base + "?" + encoded
 	}
@@ -54,6 +62,10 @@ func buildMCPEndpointURL(bridgeURL, projectID, runID, chatID string) string {
 }
 
 func buildMCPHeaders(projectID, runID, chatID string) map[string]string {
+	return buildMCPHeadersWithOptions(projectID, runID, chatID, false)
+}
+
+func buildMCPHeadersWithOptions(projectID, runID, chatID string, computerUse bool) map[string]string {
 	headers := map[string]string{}
 	if projectID != "" {
 		headers["X-Steel-Project"] = projectID
@@ -63,6 +75,9 @@ func buildMCPHeaders(projectID, runID, chatID string) map[string]string {
 	}
 	if chatID != "" {
 		headers["X-Steel-Chat"] = chatID
+	}
+	if computerUse {
+		headers["X-Steel-Computer-Use"] = "1"
 	}
 	return headers
 }
@@ -134,7 +149,7 @@ function parseToolPayload(raw) {
     try {
       toolInput = JSON.parse(toolInput);
     } catch {
-      toolInput = {};
+      toolInput = /^(apply_patch|ApplyPatch)$/i.test(toolName) ? {patch: toolInput} : {};
     }
   }
   if (!toolInput || typeof toolInput !== "object") {
@@ -313,11 +328,15 @@ func hookCommand(scriptPath, phase, provider string) string {
 // prepareProviderMCP configures the native Steel MCP server and hard pre/post tool lock hooks
 // for a single provider CLI run. It returns extra CLI flags and a cleanup callback.
 func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID string) ([]string, func(), error) {
+	return prepareProviderMCPWithComputer(dataDir, providerID, bridgeURL, projectID, runID, chatID, false)
+}
+
+func prepareProviderMCPWithComputer(dataDir, providerID, bridgeURL, projectID, runID, chatID string, computerUse bool) ([]string, func(), error) {
 	if strings.TrimSpace(bridgeURL) == "" {
 		return nil, func() {}, nil
 	}
-	mcpURL := buildMCPEndpointURL(bridgeURL, projectID, runID, chatID)
-	headers := buildMCPHeaders(projectID, runID, chatID)
+	mcpURL := buildMCPEndpointURLWithOptions(bridgeURL, "/mcp", projectID, runID, chatID, computerUse)
+	headers := buildMCPHeadersWithOptions(projectID, runID, chatID, computerUse)
 
 	baseDir := strings.TrimSpace(dataDir)
 	if baseDir == "" {
@@ -427,21 +446,21 @@ func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID
 						"preToolUse": []map[string]any{
 							{
 								"command": hookCommand(hookScriptPath, "pre", "cursor"),
-								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"matcher": "Write|Edit|StrReplace|Delete|ApplyPatch|apply_patch|Shell",
 								"timeout": 70,
 							},
 						},
 						"postToolUse": []map[string]any{
 							{
 								"command": hookCommand(hookScriptPath, "post", "cursor"),
-								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"matcher": "Write|Edit|StrReplace|Delete|ApplyPatch|apply_patch|Shell",
 								"timeout": 15,
 							},
 						},
 						"postToolUseFailure": []map[string]any{
 							{
 								"command": hookCommand(hookScriptPath, "post-failure", "cursor"),
-								"matcher": "Write|Edit|StrReplace|Delete|Shell",
+								"matcher": "Write|Edit|StrReplace|Delete|ApplyPatch|apply_patch|Shell",
 								"timeout": 15,
 							},
 						},
@@ -475,7 +494,15 @@ func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID
 	default:
 		// Gemini / agy discovers HTTP MCP servers from ~/.gemini/config/mcp_config.json
 		// and lifecycle hooks from ~/.gemini/hooks.json.
-		if err := registerAgyMCPServer(runID, mcpURL, headers, hookScriptPath); err != nil {
+		// Keep Computer Use on a dedicated ref-counted server entry ("steel_computer") so normal
+		// threads never see computer_use tools and concurrent runs do not clobber each other.
+		stdURL := buildMCPEndpointURL(bridgeURL, projectID, runID, chatID)
+		stdHeaders := buildMCPHeaders(projectID, runID, chatID)
+		compURL := ""
+		if computerUse {
+			compURL = buildMCPEndpointURLWithOptions(bridgeURL, "/mcp/computer", projectID, runID, chatID, true)
+		}
+		if err := registerAgyMCPServer(runID, stdURL, stdHeaders, hookScriptPath, compURL, headers); err != nil {
 			return nil, func() {}, err
 		}
 		return nil, func() {
@@ -484,7 +511,7 @@ func prepareProviderMCP(dataDir, providerID, bridgeURL, projectID, runID, chatID
 	}
 }
 
-func registerAgyMCPServer(runID, mcpURL string, headers map[string]string, hookScriptPath string) error {
+func registerAgyMCPServer(runID, mcpURL string, headers map[string]string, hookScriptPath, computerMCPURL string, computerHeaders map[string]string) error {
 	agyMCPMu.Lock()
 	defer agyMCPMu.Unlock()
 
@@ -506,6 +533,13 @@ func registerAgyMCPServer(runID, mcpURL string, headers map[string]string, hookS
 		"serverUrl": mcpURL,
 		"headers":   headers,
 	}
+	if computerMCPURL != "" {
+		servers[mcpComputerServerName] = map[string]any{
+			"disabled":  false,
+			"serverUrl": computerMCPURL,
+			"headers":   computerHeaders,
+		}
+	}
 	root["mcpServers"] = servers
 
 	if err := writeJSONFileAtomic(cfgPath, root); err != nil {
@@ -516,6 +550,9 @@ func registerAgyMCPServer(runID, mcpURL string, headers map[string]string, hookS
 		_ = registerAgyHooksLocked(hookScriptPath)
 	}
 	agyActiveRuns[runID] = struct{}{}
+	if computerMCPURL != "" {
+		agyComputerRuns[runID] = struct{}{}
+	}
 	return nil
 }
 
@@ -531,7 +568,7 @@ func registerAgyHooksLocked(hookScriptPath string) error {
 	root[agySteelHookName] = map[string]any{
 		"PreToolUse": []map[string]any{
 			{
-				"matcher": "write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
+				"matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
 				"hooks": []map[string]any{
 					{
 						"type":    "command",
@@ -543,7 +580,7 @@ func registerAgyHooksLocked(hookScriptPath string) error {
 		},
 		"PostToolUse": []map[string]any{
 			{
-				"matcher": "write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
+				"matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|run_command",
 				"hooks": []map[string]any{
 					{
 						"type":    "command",
@@ -561,11 +598,17 @@ func unregisterAgyMCPServer(runID string) {
 	agyMCPMu.Lock()
 	defer agyMCPMu.Unlock()
 
+	_, hadComputer := agyComputerRuns[runID]
+	delete(agyComputerRuns, runID)
 	delete(agyActiveRuns, runID)
+	if hadComputer && len(agyComputerRuns) == 0 {
+		removeAgyMCPServerKeyLocked(mcpComputerServerName)
+	}
 	if len(agyActiveRuns) > 0 {
 		return
 	}
-	removeAgyMCPServerLocked()
+	removeAgyMCPServerKeyLocked(mcpServerName)
+	removeAgyMCPServerKeyLocked(mcpComputerServerName)
 	removeAgyHooksLocked()
 }
 
@@ -574,11 +617,13 @@ func cleanupAllAgyMCPServers() {
 	defer agyMCPMu.Unlock()
 
 	clear(agyActiveRuns)
-	removeAgyMCPServerLocked()
+	clear(agyComputerRuns)
+	removeAgyMCPServerKeyLocked(mcpServerName)
+	removeAgyMCPServerKeyLocked(mcpComputerServerName)
 	removeAgyHooksLocked()
 }
 
-func removeAgyMCPServerLocked() {
+func removeAgyMCPServerKeyLocked(serverKey string) {
 	cfgPath, err := agyConfigPathFn()
 	if err != nil {
 		return
@@ -591,10 +636,10 @@ func removeAgyMCPServerLocked() {
 	if !ok {
 		return
 	}
-	if _, exists := servers[mcpServerName]; !exists {
+	if _, exists := servers[serverKey]; !exists {
 		return
 	}
-	delete(servers, mcpServerName)
+	delete(servers, serverKey)
 	root["mcpServers"] = servers
 	_ = writeJSONFileAtomic(cfgPath, root)
 }

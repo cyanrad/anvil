@@ -21,6 +21,7 @@ func (r *Runner) startTicketBridge() (string, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", r.handleMCP)
+	mux.HandleFunc("/mcp/computer", r.handleMCP)
 	mux.HandleFunc("/hook/pre-tool", r.handleHookPreTool)
 	mux.HandleFunc("/hook/post-tool", r.handleHookPostTool)
 	mux.HandleFunc("/tickets", r.handleTicketsRoot)
@@ -310,19 +311,31 @@ func (r *Runner) ensureBridge() string {
 	return r.bridgeURL
 }
 
-func buildTicketPromptPrefix(st *store.Store, projectID string, ticketIDs []string, bridgeURL, runID string, siblings ...ActiveThreadSnapshot) string {
+// Resolve once at dispatch so queued prompts use the same current task text and images.
+func referencedTickets(st *store.Store, projectID string, ids []string) []store.Ticket {
+	tickets := make([]store.Ticket, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if t, err := st.GetTicket(id); err == nil && t.ProjectID == projectID {
+			tickets = append(tickets, t)
+		}
+	}
+	return tickets
+}
+
+func buildTicketPromptPrefix(st *store.Store, projectID string, tickets []store.Ticket, bridgeURL, runID string, siblings ...ActiveThreadSnapshot) string {
 	var b strings.Builder
 	b.WriteString("[Steel Harness Context]\n")
 	if strings.TrimSpace(projectID) != "" {
 		b.WriteString(fmt.Sprintf("Active Project ID: %s\n", projectID))
 	}
-	if len(ticketIDs) > 0 && st != nil {
+	if len(tickets) > 0 {
 		b.WriteString("Referenced tickets:\n")
-		for _, id := range ticketIDs {
-			t, err := st.GetTicket(id)
-			if err != nil {
-				continue
-			}
+		for _, t := range tickets {
 			b.WriteString(fmt.Sprintf("- ID: %s | Title: %s | Status: %s | Importance: %s | Urgency: %s", t.ID, t.Title, t.Status, t.Importance, t.Urgency))
 			if strings.TrimSpace(t.Description) != "" {
 				b.WriteString(fmt.Sprintf(" | Description: %s", strings.TrimSpace(t.Description)))

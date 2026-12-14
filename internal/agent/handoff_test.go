@@ -70,13 +70,13 @@ func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
 	}
 
 	// Case 1: Continuing with Claude resumes natively with no redundant handoff.
-	resumeID, handoff := resolveProviderHandoff(st, chat.ID, "claude", "claude-conv-1")
+	resumeID, handoff, _ := resolveProviderHandoff(st, chat.ID, "claude", "claude-conv-1")
 	if resumeID != "claude-conv-1" || handoff != "" {
 		t.Fatalf("same-provider continuation: got resume=%q handoff=%q", resumeID, handoff)
 	}
 
 	// Case 2: Switching from Claude -> Cursor starts a fresh Cursor session (no Claude ID!) and feeds full transcript + tool logs.
-	resumeID, handoff = resolveProviderHandoff(st, chat.ID, "cursor", "claude-conv-1")
+	resumeID, handoff, _ = resolveProviderHandoff(st, chat.ID, "cursor", "claude-conv-1")
 	if resumeID != "" {
 		t.Fatalf("expected empty resumeID when switching to cursor, got %q", resumeID)
 	}
@@ -118,7 +118,7 @@ func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
 	}
 
 	// Case 3: Switching back Cursor -> Claude resumes Claude's native session AND injects ONLY Cursor's delta turns.
-	resumeID, handoff = resolveProviderHandoff(st, chat.ID, "claude", "cursor-conv-2")
+	resumeID, handoff, _ = resolveProviderHandoff(st, chat.ID, "claude", "cursor-conv-2")
 	if resumeID != "claude-conv-1" {
 		t.Fatalf("expected Claude native session to resume, got %q", resumeID)
 	}
@@ -131,6 +131,47 @@ func TestResolveProviderHandoffAcrossProviders(t *testing.T) {
 	}
 	if strings.Contains(handoff, "Refactor the auth middleware to support API keys.") {
 		t.Fatalf("delta handoff should not duplicate turns Claude already saw, got:\n%s", handoff)
+	}
+}
+
+func TestBranchHandoffStartsFreshAtUserMessage(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "branch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	project, err := st.CreateProject(store.CreateProjectInput{Name: "Branches", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := st.CreateChat(project.ID, "Original", "cursor", "auto", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := st.SaveChatAttachment(project.ID, "table.csv", "YSxiCjEsMgo=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal([]store.ChatAttachment{attachment})
+	user, err := st.AppendChatMessage(store.ChatMessageRecord{
+		ChatID: source.ID, Role: "user", Text: "Compare these", AttachmentsJSON: string(data),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendChatMessage(store.ChatMessageRecord{ChatID: source.ID, Role: "assistant", Text: "Later reply"}); err != nil {
+		t.Fatal(err)
+	}
+	branch, err := st.BranchChat(source.ID, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"cursor", "claude", "gemini"} {
+		id, prefix, dir := resolveProviderHandoff(st, branch.ID, provider, "original-session")
+		if id != "" || dir != st.ChatAttachmentsDir(project.ID) || !strings.Contains(prefix, "Compare these") ||
+			!strings.Contains(prefix, attachment.FileName) || strings.Contains(prefix, "Later reply") {
+			t.Errorf("%s got session %q and history %q", provider, id, prefix)
+		}
 	}
 }
 
@@ -154,13 +195,13 @@ func TestResolveProviderHandoffLegacyChat(t *testing.T) {
 	_, _ = st.AppendChatMessage(store.ChatMessageRecord{ChatID: chat.ID, Role: "assistant", ProviderID: "gemini", ModelName: "Neon", Text: "Built sidebar.svelte"})
 
 	// Same provider on legacy chat still resumes natively.
-	resumeID, handoff := resolveProviderHandoff(st, chat.ID, "gemini", "gem-conv-9")
+	resumeID, handoff, _ := resolveProviderHandoff(st, chat.ID, "gemini", "gem-conv-9")
 	if resumeID != "gem-conv-9" || handoff != "" {
 		t.Fatalf("legacy same-provider: got resume=%q handoff=%q", resumeID, handoff)
 	}
 
 	// Switching to claude on legacy chat drops gemini's conv ID and hands off history.
-	resumeID, handoff = resolveProviderHandoff(st, chat.ID, "claude", "gem-conv-9")
+	resumeID, handoff, _ = resolveProviderHandoff(st, chat.ID, "claude", "gem-conv-9")
 	if resumeID != "" || !strings.Contains(handoff, "Built sidebar.svelte") {
 		t.Fatalf("legacy cross-provider: got resume=%q handoff=%q", resumeID, handoff)
 	}
@@ -215,13 +256,28 @@ func TestGlobalAgentsPrefixAndHandoffDir(t *testing.T) {
 		t.Fatalf("expected empty prefix for starter AGENTS.md, got %q", got)
 	}
 
-	// Once user adds instructions to ~/.steel/AGENTS.md, inject them into runs.
-	if err := os.WriteFile(paths.AgentsMD, []byte("# Global Rules\nPrefer Go stdlib.\n"), 0o644); err != nil {
+	st, err := store.Open(paths.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if initial, err := st.GetGlobalContext(); err != nil || initial != "" {
+		t.Fatalf("expected an empty editor for the starter file, got %q, %v", initial, err)
+	}
+	// Settings edits apply on the next turn without restarting the runner.
+	const rules = "# Global Rules\nPrefer Go stdlib.\n"
+	if err := st.SaveGlobalContext("", rules); err != nil {
 		t.Fatal(err)
 	}
 	got := buildGlobalAgentsPrefix(paths.Root)
 	if !strings.Contains(got, "Prefer Go stdlib.") || !strings.Contains(got, paths.AgentsMD) {
 		t.Fatalf("expected global AGENTS.md content in prefix, got %q", got)
+	}
+	if err := st.SaveGlobalContext(rules, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := buildGlobalAgentsPrefix(paths.Root); got != "" {
+		t.Fatalf("cleared context still injected: %q", got)
 	}
 
 	// Overflow transcripts land under ~/.steel/handoffs/ instead of %TEMP%.

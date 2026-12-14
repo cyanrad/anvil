@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"steel/internal/computer"
 	"steel/internal/store"
 )
 
@@ -62,13 +63,16 @@ type ProviderOption struct {
 
 // StartedRun identifies a newly launched streaming turn and its persisted chat session.
 type StartedRun struct {
-	RunID  string `json:"runId"`
-	ChatID string `json:"chatId"`
+	RunID              string `json:"runId"`
+	ChatID             string `json:"chatId"`
+	UserMessageID      string `json:"userMessageId"`
+	AssistantMessageID string `json:"assistantMessageId"`
 }
 
 // StreamEvent represents one incremental update emitted while an agent CLI turn is running.
 type StreamEvent struct {
 	RunID           string          `json:"runId"`
+	ProjectID       string          `json:"projectId,omitempty"`
 	ChatID          string          `json:"chatId,omitempty"`
 	Kind            string          `json:"kind"` // init | thinking | text | tool_start | tool_done | checklist | question_request | question_resolved | approval_request | approval_resolved | tickets_changed | projects_changed | pages_changed | chat_renamed | done | error
 	StepIndex       int             `json:"stepIndex,omitempty"`
@@ -95,6 +99,7 @@ type activeRun struct {
 	chatID     string
 	tl         *timeline
 	checkpoint func(force bool)
+	diagram    *diagramWatch
 }
 
 // Runner executes agent CLI commands inside project folders and streams events to the UI.
@@ -109,6 +114,7 @@ type Runner struct {
 	questions   map[string]*pendingQuestion
 
 	coordinator *threadCoordinator
+	computer    *computer.Manager
 
 	bridgeOnce sync.Once
 	bridgeURL  string
@@ -118,6 +124,9 @@ type Runner struct {
 	usageInFlight map[string]*usageFlight
 	usageFetcher  func(providerID string) ProviderUsage
 
+	titleCtx     context.Context
+	cancelTitles context.CancelFunc
+
 	extMu       sync.Mutex
 	extCache    map[string]cachedExtensions
 	extInFlight map[string]*extensionsFlight
@@ -125,11 +134,43 @@ type Runner struct {
 }
 
 func NewRunner(st *store.Store) *Runner {
-	return &Runner{
-		store:       st,
-		active:      make(map[string]activeRun),
-		questions:   make(map[string]*pendingQuestion),
-		coordinator: newThreadCoordinator(),
+	titleCtx, cancelTitles := context.WithCancel(context.Background())
+	r := &Runner{
+		titleCtx:     titleCtx,
+		cancelTitles: cancelTitles,
+		store:        st,
+		active:       make(map[string]activeRun),
+		questions:    make(map[string]*pendingQuestion),
+		coordinator:  newThreadCoordinator(),
+	}
+	r.computer = computer.NewManager(func(snap computer.StatusSnapshot) {
+		state := "idle"
+		if snap.Active {
+			state = "active"
+		}
+		r.send(StreamEvent{
+			RunID:  snap.RunID,
+			ChatID: snap.ChatID,
+			Kind:   "computer_use_status",
+			Action: state,
+			Delta:  snap.Action,
+		})
+	})
+	return r
+}
+
+// GetComputerUseStatus reports whether any active agent run currently holds Computer Use control.
+func (r *Runner) GetComputerUseStatus() computer.StatusSnapshot {
+	if r.computer == nil {
+		return computer.StatusSnapshot{}
+	}
+	return r.computer.Status()
+}
+
+// StopComputerUse immediately cancels every active Computer Use run and hides the on-screen overlay.
+func (r *Runner) StopComputerUse() {
+	if r.computer != nil {
+		r.computer.StopAll()
 	}
 }
 
@@ -299,34 +340,51 @@ func (r *Runner) ResolveCLIModel(providerID, modelID string, effort EffortLevel)
 }
 
 // buildAttachmentsPromptPrefix formats attached image paths so the agent inspects them with its native Read/vision tool.
-func buildAttachmentsPromptPrefix(st *store.Store, projectID string, attachments []store.ChatAttachment) (string, string) {
-	if st == nil || len(attachments) == 0 {
+func buildAttachmentsPromptPrefix(st *store.Store, projectID string, attachments []store.ChatAttachment, tickets ...store.Ticket) (string, string) {
+	if st == nil || (len(attachments) == 0 && len(tickets) == 0) {
 		return "", ""
 	}
 	type resolved struct {
-		name    string
-		path    string
-		isImage bool
+		name string
+		path string
 	}
 	var images []resolved
 	var files []resolved
-	for _, att := range attachments {
+	seen := make(map[string]bool)
+	add := func(att store.ChatAttachment, task string) {
+		if seen[att.FileName] {
+			return
+		}
 		absPath, err := st.ResolveChatAttachmentPath(projectID, att.FileName)
 		if err != nil {
-			continue
+			return
 		}
+		seen[att.FileName] = true
 		name := strings.TrimSpace(att.Name)
 		if name == "" {
 			name = att.FileName
 		}
+		if task != "" {
+			name = fmt.Sprintf("Task %q: %s", task, name)
+		}
 		isImg := strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") ||
 			att.MimeType == ""
-		item := resolved{name: name, path: absPath, isImage: isImg}
+		item := resolved{name: name, path: absPath}
 		if isImg {
 			images = append(images, item)
 		} else {
 			files = append(files, item)
 		}
+	}
+	for _, ticket := range tickets {
+		if ticket.ProjectID == projectID {
+			for _, image := range ticket.Images {
+				add(image, ticket.Title)
+			}
+		}
+	}
+	for _, att := range attachments {
+		add(att, "")
 	}
 	if len(images) == 0 && len(files) == 0 {
 		return "", ""
@@ -398,15 +456,15 @@ func (r *Runner) StartProjectPrompt(
 	isNewChat := activeChatID == ""
 	resumeConvID := ""
 	handoffPrefix := ""
-	if isNewChat {
-		chatSeedTitle := trimmed
-		if chatSeedTitle == "" && len(attachments) > 0 {
-			chatSeedTitle = attachments[0].Name
-			if strings.TrimSpace(chatSeedTitle) == "" {
-				chatSeedTitle = "Image"
-			}
+	titleInput := trimmed
+	if titleInput == "" && len(attachments) > 0 {
+		titleInput = strings.TrimSpace(attachments[0].Name)
+		if titleInput == "" {
+			titleInput = "Image"
 		}
-		created, err := r.store.CreateChat(project.ID, chatSeedTitle, providerID, modelID, string(effort))
+	}
+	if isNewChat {
+		created, err := r.store.CreateChat(project.ID, titleInput, providerID, modelID, string(effort))
 		if err != nil {
 			return StartedRun{}, fmt.Errorf("create chat: %w", err)
 		}
@@ -425,8 +483,6 @@ func (r *Runner) StartProjectPrompt(
 				conversationID = ""
 			}
 		}
-		resumeConvID, handoffPrefix = resolveProviderHandoff(r.store, activeChatID, providerID, conversationID)
-		_ = r.store.UpdateChatSession(activeChatID, resumeConvID, providerID, modelID, string(effort))
 	}
 
 	if effectiveWorkDir == "" {
@@ -435,20 +491,35 @@ func (r *Runner) StartProjectPrompt(
 		effectiveWorkDir = project.Folder
 	}
 
+	var forkSession, forkAt, handoffDir string
+	if !isNewChat {
+		if providerID == "claude" {
+			forkSession, forkAt = store.ClaudeForkPoint(r.store, activeChatID, effectiveWorkDir)
+		}
+		// A fork source is never the new thread's own resume ID. Only Claude's
+		// subsequent stream can supply that ID.
+		if forkSession == "" || forkAt == "" {
+			resumeConvID, handoffPrefix, handoffDir = resolveProviderHandoff(r.store, activeChatID, providerID, conversationID)
+		}
+		_ = r.store.UpdateChatSession(activeChatID, resumeConvID, providerID, modelID, string(effort))
+	}
+
+	attachments = store.EnsureChatAttachmentsForProject(r.store, project.ID, attachments)
 	attachmentsJSON := "[]"
 	if len(attachments) > 0 {
 		if b, err := json.Marshal(attachments); err == nil {
 			attachmentsJSON = string(b)
 		}
 	}
-	_, _ = r.store.AppendChatMessage(store.ChatMessageRecord{
+	userMsg, _ := r.store.AppendChatMessage(store.ChatMessageRecord{
 		ChatID:          activeChatID,
 		Role:            "user",
 		Text:            trimmed,
 		AttachmentsJSON: attachmentsJSON,
 	})
-	for _, tid := range ticketIDs {
-		_ = r.store.AddChatTicket(activeChatID, tid)
+	tickets := referencedTickets(r.store, project.ID, ticketIDs)
+	for _, ticket := range tickets {
+		_ = r.store.AddChatTicket(activeChatID, ticket.ID)
 	}
 
 	modelDisplayName := r.modelDisplayName(providerID, modelID)
@@ -456,8 +527,23 @@ func (r *Runner) StartProjectPrompt(
 	runCtx, cancel := context.WithCancel(context.Background())
 
 	bridgeURL := r.ensureBridge()
-	mcpArgs, cleanupMCP, _ := prepareProviderMCP(r.store.DataDir(), providerID, bridgeURL, project.ID, runID, activeChatID)
-	attachmentsPrefix, attachmentsDir := buildAttachmentsPromptPrefix(r.store, project.ID, attachments)
+	useComputer := PromptRequestsComputerUse(trimmed)
+	computerDir := ""
+	cleanupComputer := func() {}
+	if useComputer && r.computer != nil {
+		computerDir = r.computer.BeginRun(r.store.DataDir(), runID, activeChatID, activeChatTitle, func() {
+			r.CancelRun(runID)
+		})
+		cleanupComputer = func() {
+			r.computer.EndRun(runID)
+		}
+	}
+	mcpArgs, cleanupMCP, _ := prepareProviderMCPWithComputer(r.store.DataDir(), providerID, bridgeURL, project.ID, runID, activeChatID, useComputer)
+	// Task images belong to the provider context, not the saved chat message.
+	attachmentsPrefix, attachmentsDir := buildAttachmentsPromptPrefix(r.store, project.ID, attachments, tickets...)
+	if attachmentsDir == "" {
+		attachmentsDir = handoffDir
+	}
 	userPromptBody := trimmed
 	if userPromptBody == "" && attachmentsPrefix != "" {
 		userPromptBody = "Please inspect the attached image(s)."
@@ -466,8 +552,21 @@ func (r *Runner) StartProjectPrompt(
 	if !strings.EqualFold(filepath.Clean(effectiveWorkDir), filepath.Clean(project.Folder)) {
 		worktreePrefix = fmt.Sprintf("[Active Git Worktree]\nWorking directory: %s (isolated worktree of %s). Perform all file edits and git commands inside this worktree.\n[/Active Git Worktree]\n\n", effectiveWorkDir, project.Folder)
 	}
+	computerPrefix := ""
+	if useComputer {
+		computerPrefix = buildComputerUsePromptPrefix(providerID)
+	}
 	siblings := r.coordinator.ListActiveThreads(project.ID, runID)
-	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, ticketIDs, bridgeURL, runID, siblings...) +
+	watch, err := r.watchDiagram(project.ID, runID, effectiveWorkDir)
+	if err != nil {
+		cleanupComputer()
+		cleanupMCP()
+		cancel()
+		return StartedRun{}, err
+	}
+	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, tickets, bridgeURL, runID, siblings...) +
+		computerPrefix +
+		watch.instructions() +
 		buildGlobalAgentsPrefix(r.store.DataDir()) +
 		buildProjectContextPrefix(r.store, project.ID) +
 		worktreePrefix +
@@ -489,6 +588,9 @@ func (r *Runner) StartProjectPrompt(
 		if attachmentsDir != "" {
 			args = append(args, "--add-dir", attachmentsDir)
 		}
+		if computerDir != "" && !strings.EqualFold(computerDir, attachmentsDir) {
+			args = append(args, "--add-dir", computerDir)
+		}
 		args = append(args, mcpArgs...)
 		if resumeConvID != "" {
 			args = append(args, "--resume", resumeConvID)
@@ -506,10 +608,11 @@ func (r *Runner) StartProjectPrompt(
 		if attachmentsDir != "" {
 			args = append(args, "--add-dir", attachmentsDir)
 		}
-		args = append(args, mcpArgs...)
-		if resumeConvID != "" {
-			args = append(args, "--resume", resumeConvID)
+		if computerDir != "" && !strings.EqualFold(computerDir, attachmentsDir) {
+			args = append(args, "--add-dir", computerDir)
 		}
+		args = append(args, mcpArgs...)
+		args = append(args, claudeSessionArgs(resumeConvID, forkSession, forkAt)...)
 	default:
 		args = append(args,
 			"-p", effectivePrompt,
@@ -520,6 +623,9 @@ func (r *Runner) StartProjectPrompt(
 		)
 		if attachmentsDir != "" {
 			args = append(args, "--add-dir", attachmentsDir)
+		}
+		if computerDir != "" && !strings.EqualFold(computerDir, attachmentsDir) {
+			args = append(args, "--add-dir", computerDir)
 		}
 		args = append(args, mcpArgs...)
 		if resumeConvID != "" {
@@ -554,6 +660,7 @@ func (r *Runner) StartProjectPrompt(
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		cleanupComputer()
 		cleanupMCP()
 		cancel()
 		return StartedRun{}, fmt.Errorf("open agy stdout: %w", err)
@@ -562,6 +669,7 @@ func (r *Runner) StartProjectPrompt(
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
+		cleanupComputer()
 		cleanupMCP()
 		cancel()
 		return StartedRun{}, fmt.Errorf("start agy: %w", err)
@@ -574,9 +682,12 @@ func (r *Runner) StartProjectPrompt(
 	}
 
 	r.mu.Lock()
-	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tl: parts}
+	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tl: parts, diagram: watch}
 	r.mu.Unlock()
 	r.coordinator.RegisterRun(runID, activeChatID, activeChatTitle, project.ID, effectiveWorkDir, providerID, modelDisplayName, ticketIDs)
+
+	// Start once at dispatch, independently of the reply's progress or outcome.
+	go r.generateChatTitle(activeChatID, userMsg.ID, titleInput, runTitleAgent)
 
 	// Persist the assistant reply up front and checkpoint it while streaming, so an app restart mid-run
 	// (e.g. wails dev rebuilding after the agent edits this repo) keeps everything streamed so far.
@@ -594,8 +705,10 @@ func (r *Runner) StartProjectPrompt(
 		}
 	}
 
+	started := StartedRun{RunID: runID, ChatID: activeChatID, UserMessageID: userMsg.ID, AssistantMessageID: assistantMsgID}
 	go func() {
 		defer func() {
+			cleanupComputer()
 			r.cancelQuestionsForRun(runID)
 			r.coordinator.UnregisterRun(runID)
 			r.mu.Lock()
@@ -614,6 +727,7 @@ func (r *Runner) StartProjectPrompt(
 		var lastTextPartID string
 		var finalResponse string
 		var finalConvID = resumeConvID
+		var claudeMessageUUID string
 		var finalDuration float64
 		var sawResult bool
 		var sawError bool
@@ -690,7 +804,7 @@ func (r *Runner) StartProjectPrompt(
 			if line == "" {
 				continue
 			}
-			events, isStreamJSON := parseProviderStreamLines(providerID, runID, line)
+			events, isStreamJSON := parseProviderStreamLines(providerID, runID, line, &claudeMessageUUID)
 			if len(events) == 0 {
 				if !isStreamJSON {
 					rawLines = append(rawLines, line)
@@ -699,6 +813,9 @@ func (r *Runner) StartProjectPrompt(
 			}
 			for _, ev := range events {
 				ev.ChatID = activeChatID
+				if forkSession != "" && ev.ConversationID == forkSession {
+					ev.ConversationID = ""
+				}
 				if ev.ConversationID != "" {
 					runStateMu.Lock()
 					finalConvID = ev.ConversationID
@@ -779,6 +896,13 @@ func (r *Runner) StartProjectPrompt(
 
 		scanErr := scanner.Err()
 		waitErr := cmd.Wait()
+		// A fallback review can outlive the worker. Never cancel a recycled PID.
+		r.mu.Lock()
+		ar := r.active[runID]
+		ar.pid = 0
+		r.active[runID] = ar
+		r.mu.Unlock()
+		reviewErr := r.finishDiagramReview(runCtx, watch, titleModel{providerID, cliModel, effort})
 		if runCtx.Err() != nil {
 			saveAssistant(strings.TrimSpace(streamedText.String()), "Stopped")
 			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, ConversationID: finalConvID, Kind: "error", Error: "Stopped"})
@@ -799,8 +923,17 @@ func (r *Runner) StartProjectPrompt(
 		}
 		finalResponse = strings.TrimSpace(finalResponse)
 
+		if reviewErr != nil {
+			msg := "Architecture review pending — retry in project documentation: " + reviewErr.Error()
+			saveAssistant(finalResponse, msg)
+			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, ConversationID: finalConvID, Kind: "error", Error: msg})
+			return
+		}
 		saveAssistant(finalResponse, "")
 		if r.store != nil {
+			if claudeMessageUUID != "" && finalConvID != "" && assistantMsgID != "" {
+				_ = store.SaveClaudePoint(r.store, assistantMsgID, finalConvID, claudeMessageUUID, effectiveWorkDir)
+			}
 			_, _ = r.store.RecordProjectPrompt(project.ID, trimmed, finalResponse)
 		}
 
@@ -812,15 +945,9 @@ func (r *Runner) StartProjectPrompt(
 			Delta:           finalResponse,
 			DurationSeconds: finalDuration,
 		})
-
-		if isNewChat {
-			if agyBin, err := findAgyBinary(); err == nil {
-				go r.generateChatTitle(agyBin, project.Folder, activeChatID, trimmed, finalResponse)
-			}
-		}
 	}()
 
-	return StartedRun{RunID: runID, ChatID: activeChatID}, nil
+	return started, nil
 }
 
 func (r *Runner) modelDisplayName(providerID, modelID string) string {
@@ -835,83 +962,6 @@ func (r *Runner) modelDisplayName(providerID, modelID string) string {
 		}
 	}
 	return modelID
-}
-
-// generateChatTitle asks Gemini Carbon (Low) for a short <=28-char title after the first turn.
-func (r *Runner) generateChatTitle(agyBin, workDir, chatID, userPrompt, assistantReply string) {
-	if r.store == nil {
-		return
-	}
-	titlePrompt := fmt.Sprintf(
-		"Write a concise chat title (strictly under %d characters, plain text only, no quotes, no markdown, no trailing punctuation) summarizing this exchange.\nUser: %s\nAssistant: %s",
-		store.MaxChatTitleRunes,
-		truncateForTitlePrompt(userPrompt, 300),
-		truncateForTitlePrompt(assistantReply, 300),
-	)
-
-	cmd := exec.Command(
-		agyBin,
-		"-p", titlePrompt,
-		"--model", "gemini-4-carbon-low",
-		"--effort", "low",
-		"--output-format", "json",
-		"--disable-slash-commands",
-	)
-	cmd.Dir = workDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
-
-	out, err := cmd.Output()
-	if err != nil {
-		return
-	}
-	rawTitle := extractJSONResponseText(out)
-	if rawTitle == "" {
-		return
-	}
-	updated, finalTitle, err := r.store.SetAutoChatTitle(chatID, rawTitle)
-	if err != nil || !updated {
-		return
-	}
-	r.coordinator.UpdateChatTitle(chatID, finalTitle)
-	r.send(StreamEvent{
-		ChatID: chatID,
-		Kind:   "chat_renamed",
-		Delta:  finalTitle,
-	})
-}
-
-func truncateForTitlePrompt(s string, maxRunes int) string {
-	clean := strings.Join(strings.Fields(s), " ")
-	runes := []rune(clean)
-	if len(runes) <= maxRunes {
-		return clean
-	}
-	return string(runes[:maxRunes])
-}
-
-func extractJSONResponseText(raw []byte) string {
-	type jsonResp struct {
-		Response string `json:"response"`
-	}
-	trimmed := bytes.TrimSpace(raw)
-	var parsed jsonResp
-	if err := json.Unmarshal(trimmed, &parsed); err == nil && strings.TrimSpace(parsed.Response) != "" {
-		return strings.TrimSpace(parsed.Response)
-	}
-	lines := bytes.Split(trimmed, []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := bytes.TrimSpace(lines[i])
-		if len(line) == 0 || line[0] != '{' {
-			continue
-		}
-		if err := json.Unmarshal(line, &parsed); err == nil && strings.TrimSpace(parsed.Response) != "" {
-			return strings.TrimSpace(parsed.Response)
-		}
-	}
-	return ""
 }
 
 // killProcessTree terminates a CLI process and any child processes on Windows so inherited stdout pipes close immediately.
@@ -929,6 +979,9 @@ func killProcessTree(pid int) {
 
 // CancelRun aborts an active streaming agent run.
 func (r *Runner) CancelRun(runID string) {
+	if r.computer != nil {
+		r.computer.EndRun(runID)
+	}
 	r.cancelQuestionsForRun(runID)
 	r.coordinator.UnregisterRun(runID)
 	r.mu.Lock()
@@ -944,6 +997,9 @@ func (r *Runner) CancelRun(runID string) {
 
 // CancelAll aborts every active agent run (called on app shutdown).
 func (r *Runner) CancelAll() {
+	if r.cancelTitles != nil {
+		r.cancelTitles()
+	}
 	r.cancelQuestionsForRun("")
 	r.mu.Lock()
 	targets := make([]activeRun, 0, len(r.active))
@@ -961,6 +1017,9 @@ func (r *Runner) CancelAll() {
 		if run.pid > 0 {
 			killProcessTree(run.pid)
 		}
+	}
+	if r.computer != nil {
+		r.computer.Close()
 	}
 	cleanupAllAgyMCPServers()
 }
@@ -1022,10 +1081,20 @@ func resolveRunError(streamErr, stderrText string, rawLines []string, scanErr, w
 	return "Agent run failed"
 }
 
-func parseProviderStreamLines(providerID, runID, line string) ([]StreamEvent, bool) {
+func claudeSessionArgs(resumeID, forkSession, forkAt string) []string {
+	if forkSession != "" && forkAt != "" {
+		return []string{"--resume", forkSession, "--fork-session", "--resume-session-at", forkAt}
+	}
+	if resumeID != "" {
+		return []string{"--resume", resumeID}
+	}
+	return nil
+}
+
+func parseProviderStreamLines(providerID, runID, line string, claudeMessageUUID *string) ([]StreamEvent, bool) {
 	switch providerID {
 	case "claude":
-		return parseClaudeStreamLinesWithStatus(runID, line)
+		return parseClaudeStreamLinesWithStatus(runID, line, claudeMessageUUID)
 	case "cursor":
 		ev, ok, isJSON := parseCursorStreamLineWithStatus(runID, line)
 		if ok {
@@ -1356,6 +1425,8 @@ type claudeStreamEnvelope struct {
 	Type              string   `json:"type"`
 	Subtype           string   `json:"subtype"`
 	SessionID         string   `json:"session_id"`
+	UUID              string   `json:"uuid"`
+	ParentToolUseID   string   `json:"parent_tool_use_id"`
 	Result            string   `json:"result"`
 	Duration          int64    `json:"duration_ms"`
 	IsError           bool     `json:"is_error"`
@@ -1417,11 +1488,11 @@ func parseClaudeStreamLine(runID, line string) (StreamEvent, bool) {
 }
 
 func parseClaudeStreamLines(runID, line string) []StreamEvent {
-	events, _ := parseClaudeStreamLinesWithStatus(runID, line)
+	events, _ := parseClaudeStreamLinesWithStatus(runID, line, nil)
 	return events
 }
 
-func parseClaudeStreamLinesWithStatus(runID, line string) ([]StreamEvent, bool) {
+func parseClaudeStreamLinesWithStatus(runID, line string, claudeMessageUUID *string) ([]StreamEvent, bool) {
 	if len(line) == 0 || line[0] != '{' {
 		return nil, false
 	}
@@ -1463,6 +1534,11 @@ func parseClaudeStreamLinesWithStatus(runID, line string) ([]StreamEvent, bool) 
 				ConversationID: env.SessionID,
 				Error:          errMsg,
 			}}, true
+		}
+		// Claude emits several assistant envelopes per turn. Only the last
+		// top-level assistant UUID identifies the inclusive native cutoff.
+		if claudeMessageUUID != nil && env.ParentToolUseID == "" {
+			*claudeMessageUUID = env.UUID
 		}
 		var out []StreamEvent
 		for _, block := range env.Message.Content {

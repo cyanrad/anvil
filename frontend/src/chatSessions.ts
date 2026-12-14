@@ -110,7 +110,7 @@ export const applyEventToSession = (
     }
     const nextApproval: ChatApproval = {
       approvalId: ev.approvalId,
-      action: ev.action,
+      action: ev.action === 'delete' ? 'delete' : 'move',
       ticketId: ev.ticketId,
       ticketTitle: ev.ticketTitle || 'Ticket',
       targetStatus: ev.targetStatus,
@@ -279,32 +279,28 @@ export interface GlobalNavShortcutContext {
 
 export type CtrlHContext = GlobalNavShortcutContext;
 
-/** Returns true when pressing Ctrl+H (or Cmd+H) should navigate to the Home screen. */
-export const shouldNavigateHomeOnCtrlH = (ctx: CtrlHContext): boolean =>
+const matchesNavShortcut = (ctx: GlobalNavShortcutContext, key: string): boolean =>
   !ctx.modalOpen &&
   (ctx.ctrlKey || ctx.metaKey) &&
   !ctx.altKey &&
   !ctx.shiftKey &&
   !ctx.repeat &&
-  ctx.key.toLowerCase() === 'h';
+  ctx.key.toLowerCase() === key;
+
+// Tasks and Projects (including knowledge pages) own their own Ctrl+N actions.
+export const shouldStartChatOnCtrlN = (ctx: GlobalNavShortcutContext, view: string): boolean =>
+  view !== 'tasks' && view !== 'projects' && matchesNavShortcut(ctx, 'n');
+
+/** Returns true when pressing Ctrl+H (or Cmd+H) should navigate to the Home screen. */
+export const shouldNavigateHomeOnCtrlH = (ctx: CtrlHContext): boolean => matchesNavShortcut(ctx, 'h');
 
 /** Returns true when pressing Ctrl+T (or Cmd+T) should navigate to the Tasks (tickets) screen. */
 export const shouldNavigateTasksOnCtrlT = (ctx: GlobalNavShortcutContext): boolean =>
-  !ctx.modalOpen &&
-  (ctx.ctrlKey || ctx.metaKey) &&
-  !ctx.altKey &&
-  !ctx.shiftKey &&
-  !ctx.repeat &&
-  ctx.key.toLowerCase() === 't';
+  matchesNavShortcut(ctx, 't');
 
 /** Returns true when pressing Ctrl+P (or Cmd+P) should navigate to the Projects screen. */
 export const shouldNavigateProjectsOnCtrlP = (ctx: GlobalNavShortcutContext): boolean =>
-  !ctx.modalOpen &&
-  (ctx.ctrlKey || ctx.metaKey) &&
-  !ctx.altKey &&
-  !ctx.shiftKey &&
-  !ctx.repeat &&
-  ctx.key.toLowerCase() === 'p';
+  matchesNavShortcut(ctx, 'p');
 
 export const dismissApprovalInSessions = (
   sessions: Record<string, ChatSession>,

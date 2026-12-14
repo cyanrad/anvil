@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Dialogs, Events } from '@wailsio/runtime';
   import { ListProviders, ResolveApproval } from '../bindings/steel/internal/agent/runner.js';
   import type { ProviderOption } from '../bindings/steel/internal/agent/models.js';
@@ -31,6 +31,7 @@
     shouldNavigateHomeOnCtrlH,
     shouldNavigateProjectsOnCtrlP,
     shouldNavigateTasksOnCtrlT,
+    shouldStartChatOnCtrlN,
   } from './chatSessions.js';
   import {
     applyStreamEventToNotifications,
@@ -39,10 +40,12 @@
     enrichChatMetaInNotifications,
     findNewNotificationIds,
     hydratePendingApprovalNotifications,
+    isActionableNotification,
     markPassiveNotificationsRead,
     notificationToastDurationMs,
     removeApprovalNotification,
     removeChatNotifications,
+    shouldSkipNotification,
     summarizeNotificationBadge,
     type AppNotification,
     type NotificationChatMeta,
@@ -65,6 +68,7 @@
   let historyRevision = $state(0);
   let notificationsOpen = $state(false);
   let notifications = $state<AppNotification[]>([]);
+  const doneApprovalChats = new Set<string>();
   let activeToastIds = $state<string[]>([]);
   const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const MAX_VISIBLE_TOASTS = 3;
@@ -82,6 +86,7 @@
   let nextDeletedChatNonce = 0;
   let selectedProjectId = $state<string | null>(null);
   let openedProjectId = $state<string | null>(null);
+  let initialTaskProjectId = $state<string | null>(null);
   let pagesRevision = $state(0);
   let picking = $state(false);
   let pendingFolder = $state<string | null>(null);
@@ -90,10 +95,15 @@
   const openedProject = $derived(
     openedProjectId ? projects.find((p) => p.id === openedProjectId) ?? null : null,
   );
-  const notificationBadge = $derived(summarizeNotificationBadge(notifications));
+  // Home remains mounted while another tab is visible.
+  const visibleChatId = $derived(view === 'home' ? activeChatId : null);
+  const visibleNotifications = $derived(
+    visibleChatId ? removeChatNotifications(notifications, visibleChatId) : notifications,
+  );
+  const notificationBadge = $derived(summarizeNotificationBadge(visibleNotifications));
   const activeToasts = $derived(
     activeToastIds
-      .map((id) => notifications.find((n) => n.id === id))
+      .map((id) => visibleNotifications.find((n) => n.id === id))
       .filter((n): n is AppNotification => Boolean(n))
       .slice(0, MAX_VISIBLE_TOASTS),
   );
@@ -108,6 +118,19 @@
       activeToastIds = activeToastIds.filter((item) => item !== id);
     }
   };
+
+  // Opening a thread, including by returning to Home, consumes its existing alerts.
+  $effect(() => {
+    const chatId = visibleChatId;
+    if (!chatId) return;
+    untrack(() => {
+      for (const item of notifications) {
+        if (item.chatId !== chatId) continue;
+        dismissToast(item.id);
+        if (!isActionableNotification(item)) item.read = true;
+      }
+    });
+  });
 
   const clearAllToasts = (): void => {
     for (const timer of toastTimers.values()) {
@@ -155,6 +178,7 @@
   };
 
   const ingestNotificationEvent = (ev: AgentStreamEvent): void => {
+    if (shouldSkipNotification(ev, visibleChatId, doneApprovalChats)) return;
     const prev = notifications;
     const cached = ev.chatId ? chatMetaCache.get(ev.chatId) : undefined;
     let next = applyStreamEventToNotifications(prev, ev, cached ?? {});
@@ -192,7 +216,7 @@
     }
   };
 
-  const chatMetaCache = new Map<string, NotificationChatMeta>();
+  const chatMetaCache = new Map<string, NotificationChatMeta & { projectId: string }>();
 
   const fetchChatMeta = (chatId: string, force = false): void => {
     if (!chatId) return;
@@ -201,7 +225,8 @@
       .then((detail) => {
         if (!detail?.chat) return;
         const projName = projects.find((p) => p.id === detail.chat.projectId)?.name ?? '';
-        const meta: NotificationChatMeta = {
+        const meta = {
+          projectId: detail.chat.projectId,
           chatTitle: detail.chat.title ?? '',
           projectName: projName,
         };
@@ -239,6 +264,7 @@
       .then((cfg) => {
         if (cfg) {
           modelConfig = {
+            ...cfg,
             defaultProviderId: cfg.defaultProviderId ?? '',
             defaultModelId: cfg.defaultModelId ?? '',
             defaultEffort: cfg.defaultEffort ?? '',
@@ -258,6 +284,7 @@
         for (const item of pending) {
           if (item.chatId && (item.chatTitle || item.projectName)) {
             chatMetaCache.set(item.chatId, {
+              projectId: item.projectId,
               chatTitle: item.chatTitle,
               projectName: item.projectName,
             });
@@ -293,8 +320,9 @@
     });
 
     const handleGlobalKeydown = (e: KeyboardEvent): void => {
+      if (!e.ctrlKey && !e.metaKey) return;
       const navCtx = {
-        modalOpen: pendingFolder !== null,
+        modalOpen: pendingFolder !== null || document.querySelector('dialog[open], [aria-modal="true"]') !== null,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
         altKey: e.altKey,
@@ -302,7 +330,12 @@
         key: e.key,
         repeat: e.repeat,
       };
-      if (shouldNavigateHomeOnCtrlH(navCtx)) {
+      if (shouldStartChatOnCtrlN(navCtx, view)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selectedProjectId) handleNewChatInProject(selectedProjectId);
+        else handleNavigate('home');
+      } else if (shouldNavigateHomeOnCtrlH(navCtx)) {
         e.preventDefault();
         e.stopPropagation();
         handleNavigate('home');
@@ -374,7 +407,16 @@
   };
 
   const handleProjectUpdated = (updated: Project): void => {
+    const renamed = projects.some((p) => p.id === updated.id && p.name !== updated.name);
     projects = projects.map((p) => (p.id === updated.id ? updated : p));
+    if (!renamed) return;
+    historyRevision += 1;
+    for (const meta of chatMetaCache.values()) {
+      if (meta.projectId === updated.id) meta.projectName = updated.name;
+    }
+    for (const notice of notifications) {
+      if (chatMetaCache.get(notice.chatId)?.projectId === updated.id) notice.projectName = updated.name;
+    }
   };
 
   const handleProjectDeleted = (projectId: string): void => {
@@ -395,13 +437,15 @@
     view = 'projects';
   };
 
-  const handleNavigate = (next: AppView): void => {
+  const handleNavigate = (next: AppView, taskProjectId: string | null = null): void => {
+    initialTaskProjectId = taskProjectId;
     historyOpen = false;
     notificationsOpen = false;
     if (next === 'home' && view === 'home') {
       homeResetNonce += 1;
     }
-    if (next === 'projects') {
+    // Resume the Projects tab on return; reselect it to go back to the board.
+    if (next === 'projects' && view === 'projects') {
       openedProjectId = null;
     }
     openChatRequest = null;
@@ -435,7 +479,7 @@
     openChatRequest = { chatId, nonce: ++nextOpenChatNonce };
   };
 
-  // History "+" button: land on a fresh Home composer with that project selected.
+  // History "+" and Ctrl+N share the same composer reset, even from another tab.
   const handleNewChatInProject = (projectId: string): void => {
     const project = projects.find((p) => p.id === projectId);
     if (!project) return;
@@ -472,6 +516,7 @@
       openChatRequest = null;
     }
     chatMetaCache.delete(chatId);
+    doneApprovalChats.delete(chatId);
     for (const item of activeToasts) {
       if (item.chatId === chatId) {
         dismissToast(item.id);
@@ -525,7 +570,7 @@
 
 <NotificationPanel
   open={notificationsOpen}
-  items={notifications}
+  items={visibleNotifications}
   {busyApprovalIds}
   onSelectChat={handleSelectHistoryChat}
   onResolveApproval={(id, approved) => void handleResolveNotificationApproval(id, approved)}
@@ -558,9 +603,9 @@
       {selectedProjectId}
       {picking}
       onOpenProject={handleOpenProjectPage}
-      onOpenProjectChat={(project) => {
-        handleSelectProject(project);
-        view = 'home';
+      onOpenProjectTasks={(project) => {
+        selectedProjectId = project.id;
+        handleNavigate('tasks', project.id);
       }}
       onAddProject={(status) => void pickProjectDir(status)}
       onProjectUpdated={handleProjectUpdated}
@@ -571,6 +616,7 @@
   <TasksView
     {projects}
     {selectedProjectId}
+    initialProjectId={initialTaskProjectId}
     {ticketsRevision}
     onAddProject={() => void pickProjectDir()}
     onOpenTicketChat={(ticket) => handleOpenTicketChat(ticket)}
@@ -583,15 +629,17 @@
     onStartChatInWorktree={handleStartChatInWorktree}
     onTicketsChanged={() => (ticketsRevision += 1)}
   />
-{:else if view === 'settings'}
-  <SettingsView
-    {providers}
-    config={modelConfig}
-    onSaved={(next) => {
-      modelConfig = next;
-    }}
-  />
 {/if}
+
+<!-- Keep provider scans and unsaved context alive across navigation. -->
+<SettingsView
+  active={view === 'settings'}
+  {providers}
+  config={modelConfig}
+  onSaved={(next) => {
+    modelConfig = next;
+  }}
+/>
 
 <!-- Keep Home mounted across tab switches so active chats and live streams are never lost. -->
 <div class="home-slot" class:hidden={view !== 'home'}>

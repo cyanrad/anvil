@@ -12,6 +12,58 @@ import (
 	"steel/internal/store"
 )
 
+func TestReferencedTaskImages(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	p, err := st.CreateProject(store.CreateProjectInput{Name: "Screens", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attach := func(name string) store.ChatAttachment {
+		t.Helper()
+		image, err := st.SaveChatAttachment(p.ID, name, "iVBORw0KGgo=")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return image
+	}
+	before, after, direct := attach("before.png"), attach("after.png"), attach("chat.png")
+	task, err := st.CreateTicket(store.CreateTicketInput{
+		ProjectID: p.ID, Title: "Review layout", Status: store.StatusTodo,
+		Importance: store.ImportanceValuable, Urgency: store.UrgencyLater,
+		Images: []store.ChatAttachment{before, after},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := referencedTickets(st, p.ID, []string{task.ID, "deleted", task.ID})
+	if len(refs) != 1 || len(referencedTickets(st, "other", []string{task.ID})) != 0 {
+		t.Fatalf("unexpected task resolution: %+v", refs)
+	}
+	prefix, dir := buildAttachmentsPromptPrefix(st, p.ID, nil, refs...)
+	if dir != st.ChatAttachmentsDir(p.ID) || !strings.Contains(prefix, "Read tool") ||
+		!strings.Contains(prefix, task.Title) || !strings.Contains(prefix, filepath.Join(dir, before.FileName)) ||
+		!strings.Contains(prefix, filepath.Join(dir, after.FileName)) {
+		t.Fatalf("task-only image context: %q, directory %q", prefix, dir)
+	}
+	mixed, _ := buildAttachmentsPromptPrefix(st, p.ID, []store.ChatAttachment{direct, before}, refs...)
+	if strings.Count(mixed, before.FileName) != 1 || !strings.Contains(mixed, direct.FileName) {
+		t.Fatalf("combined chat and task attachments: %q", mixed)
+	}
+	r := NewRunner(st)
+	args, _ := json.Marshal(map[string]string{"ticket_id": task.ID})
+	result := r.executeMCPTool(context.Background(), "get_ticket", args, mcpCallContext{projectID: p.ID})
+	var response struct {
+		ImageContext string `json:"imageContext"`
+	}
+	if result.IsError || len(result.Content) == 0 || json.Unmarshal([]byte(result.Content[0].Text), &response) != nil || response.ImageContext != prefix {
+		t.Fatalf("get_ticket image context: %+v", result)
+	}
+}
+
 func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))

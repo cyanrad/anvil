@@ -7,9 +7,48 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"steel/internal/appdir"
 )
 
 const modelConfigKey = "model_config"
+
+// GetGlobalContext reads the same AGENTS.md used for every provider's chat prompt.
+func (s *Store) GetGlobalContext() (string, error) {
+	if s.DataDir() == "" {
+		return "", errors.New("missing data directory")
+	}
+	data, err := os.ReadFile(appdir.PathsFor(s.dataDir).AgentsMD)
+	if errors.Is(err, os.ErrNotExist) || string(data) == appdir.DefaultAgentsMD {
+		return "", nil
+	}
+	return string(data), err
+}
+
+// SaveGlobalContext replaces the file only after the entire draft is written,
+// so a chat starting during a save never reads partially written instructions.
+func (s *Store) SaveGlobalContext(previous, content string) error {
+	current, err := s.GetGlobalContext()
+	if err != nil {
+		return err
+	}
+	if current != previous {
+		return errors.New("AGENTS.md changed on disk")
+	}
+	tmp, err := os.CreateTemp(s.dataDir, ".AGENTS-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), appdir.PathsFor(s.dataDir).AgentsMD)
+}
 
 func (s *Store) configFilePath() string {
 	if s == nil || s.dataDir == "" {
@@ -25,6 +64,11 @@ func sanitizeModelConfig(cfg ModelConfig) ModelConfig {
 		DefaultEffort:     strings.TrimSpace(cfg.DefaultEffort),
 		ProviderDefaults:  make(map[string]string),
 		ProviderEfforts:   make(map[string]string),
+
+		DisableTitleGeneration: cfg.DisableTitleGeneration,
+		TitleProviderID:        strings.TrimSpace(cfg.TitleProviderID),
+		TitleModelID:           strings.TrimSpace(cfg.TitleModelID),
+		TitleEffort:            strings.TrimSpace(cfg.TitleEffort),
 	}
 	for k, v := range cfg.ProviderDefaults {
 		pk := strings.TrimSpace(k)

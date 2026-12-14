@@ -1,6 +1,6 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { untrack } from 'svelte';
-  import { highlightCodeLines } from './codeHighlight.js';
   import {
     AddRemote,
     CheckoutPullRequest,
@@ -8,38 +8,28 @@
     CommentGitHubIssue,
     CommentPullRequest,
     Commit,
-    CompareRefs,
     CreateGitHubIssue,
     CreateGitHubRepo,
     CreatePullRequest,
-    CreateWorktree,
-    DeleteBranch,
     DiscardFile,
     Fetch,
-    GetCommitDetail,
     GetFileDiff,
     GetGitHubIssueDetail,
     GetGitHubStatus,
     GetPullRequestDetail,
-    GetRepoFileContent,
     GetRepoInfo,
     GetStatus,
     InitRepo,
     ListBranches,
-    ListCommits,
     ListGitHubIssues,
     ListPullRequests,
     ListReleases,
-    ListRepoTree,
     ListStashes,
     ListWorkflowRuns,
-    ListWorktrees,
     MergePullRequest,
     OpenExternalURL,
-    OpenWorktreeFolder,
     Pull,
     Push,
-    RemoveWorktree,
     ReopenPullRequest,
     RerunWorkflowRun,
     SetGitHubIssueState,
@@ -51,11 +41,7 @@
   } from '../bindings/steel/internal/git/service.js';
   import type {
     BranchInfo,
-    CommitDetail,
-    CommitSummary,
-    CompareResult,
     FileChange,
-    FileContent,
     FileDiff,
     GitHubIssueDetail,
     GitHubIssueSummary,
@@ -65,10 +51,8 @@
     PullRequestSummary,
     RepoInfo,
     StashEntry,
-    TreeEntry,
     WorkflowRun,
     WorkingTreeStatus,
-    WorktreeInfo,
   } from '../bindings/steel/internal/git/models.js';
   import { CreateTicket } from '../bindings/steel/internal/store/store.js';
   import {
@@ -80,33 +64,29 @@
   import ProjectSelector from './ProjectSelector.svelte';
   import GitBranchSelector from './GitBranchSelector.svelte';
   import GitDiffViewer from './GitDiffViewer.svelte';
-  import DataTableViewer from './DataTableViewer.svelte';
   import { renderMarkdown } from './markdown.js';
   import {
-    detectTabularFormatFromPath,
-    normalizeBackendTableData,
-    parseDelimitedText,
-    type TabularDataset,
-  } from './tabular.js';
-  import {
+    buildChangeTree,
     checksStateMeta,
+    clampRailWidth,
     fileStatusMeta,
-    formatBytes,
     formatCompactTime,
     isSamePath,
+    parseStashSummary,
     prStateMeta,
     sanitizeBranchInput,
     workflowRunMeta,
+    type ChangeTreeNode,
   } from './gitMeta.js';
 
-  type GitTab = 'changes' | 'code' | 'commits' | 'worktrees' | 'prs' | 'issues' | 'actions';
+  type GitTab = 'changes' | 'prs' | 'issues' | 'actions';
 
   let {
     projects,
     selectedProjectId,
     initialWorkDir = '',
     onSelectProject,
-    onStartChatInWorktree,
+    onStartChatInWorktree: _onStartChatInWorktree,
     onTicketsChanged,
   }: {
     projects: Project[];
@@ -133,6 +113,51 @@
   let banner = $state<{ tone: 'ok' | 'err'; text: string } | null>(null);
   let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 
+  interface ConfirmDialogState {
+    title: string;
+    message: string;
+    detailPath?: string;
+    confirmLabel: string;
+    busyLabel: string;
+    tone: 'danger' | 'primary';
+    onConfirm: () => Promise<void>;
+  }
+
+  let confirmDialog = $state<ConfirmDialogState | null>(null);
+  let confirmBusy = $state(false);
+  let confirmCancelBtn = $state<HTMLButtonElement | null>(null);
+  let confirmBackdropDown = false;
+
+  $effect(() => {
+    if (confirmDialog && confirmCancelBtn) {
+      confirmCancelBtn.focus();
+    }
+  });
+
+  const closeConfirmDialog = (): void => {
+    if (confirmBusy) return;
+    confirmDialog = null;
+  };
+
+  const runConfirmDialog = async (): Promise<void> => {
+    const dlg = confirmDialog;
+    if (!dlg || confirmBusy) return;
+    confirmBusy = true;
+    try {
+      await dlg.onConfirm();
+      confirmDialog = null;
+    } finally {
+      confirmBusy = false;
+    }
+  };
+
+  const splitDisplayPath = (fullPath: string): { dir: string; name: string } => {
+    const norm = fullPath.replace(/\\/g, '/');
+    const idx = norm.lastIndexOf('/');
+    if (idx < 0) return { dir: '', name: fullPath };
+    return { dir: fullPath.slice(0, idx + 1), name: fullPath.slice(idx + 1) };
+  };
+
   // Remote setup forms
   let linkRemoteOpen = $state(false);
   let remoteUrlInput = $state('');
@@ -147,41 +172,42 @@
   let selectedFile = $state<{ path: string; staged: boolean } | null>(null);
   let activeFileDiff = $state<FileDiff | null>(null);
   let loadingDiff = $state(false);
-  let commitSummary = $state('');
-  let commitDesc = $state('');
-  let commitAmend = $state(false);
+  let commitMessage = $state('');
+  let commitInputEl = $state<HTMLTextAreaElement | null>(null);
   let stashMessage = $state('');
+  let stashesOpen = $state(false);
+  let collapsedFolders = $state<Record<string, boolean>>({});
 
-  // Code browser tab state
-  let codeRef = $state('WORKING_TREE');
-  let codePath = $state('');
-  let treeEntries = $state<TreeEntry[]>([]);
-  let viewingFile = $state<FileContent | null>(null);
-  let codeViewMode = $state<'table' | 'raw'>('table');
-  let loadingCode = $state(false);
-  let codeCopied = $state(false);
+  // Resizable split sidebar state
+  const DEFAULT_CHANGES_RAIL_WIDTH = 272;
+  const DEFAULT_WIDE_RAIL_WIDTH = 332;
+  const CHANGES_RAIL_KEY = 'cardivore.git.changesRailWidth';
+  const WIDE_RAIL_KEY = 'cardivore.git.wideRailWidth';
 
-  // Commits & Compare tab state
-  let commitsMode = $state<'history' | 'compare'>('history');
-  let commitsRef = $state('');
-  let commits = $state<CommitSummary[]>([]);
-  let loadingCommits = $state(false);
-  let selectedCommitSha = $state('');
-  let commitDetail = $state<CommitDetail | null>(null);
-  let loadingCommitDetail = $state(false);
-  let compareBase = $state('');
-  let compareHead = $state('');
-  let compareResult = $state<CompareResult | null>(null);
-  let loadingCompare = $state(false);
+  const loadSavedRailWidth = (storageKey: string, fallback: number, min: number): number => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return clampRailWidth(parsed, undefined, min, 640);
+        }
+      }
+    } catch {}
+    return fallback;
+  };
 
-  // Worktrees & Branches tab state
-  let worktrees = $state<WorktreeInfo[]>([]);
+  let changesRailWidth = $state(loadSavedRailWidth(CHANGES_RAIL_KEY, DEFAULT_CHANGES_RAIL_WIDTH, 180));
+  let wideRailWidth = $state(loadSavedRailWidth(WIDE_RAIL_KEY, DEFAULT_WIDE_RAIL_WIDTH, 220));
+  let activeResize = $state<{
+    kind: 'changes' | 'wide';
+    startX: number;
+    startWidth: number;
+    containerWidth: number;
+  } | null>(null);
+
+  // Local branches (for Actions branch filter)
   let branches = $state<BranchInfo[]>([]);
-  let wtBranchName = $state('');
-  let wtCreateNew = $state(true);
-  let wtBaseRef = $state('');
-  let wtCustomPath = $state('');
-  let creatingWorktree = $state(false);
 
   // Pull Requests tab state
   let prStateFilter = $state<'open' | 'closed' | 'merged' | 'all'>('open');
@@ -223,8 +249,88 @@
 
   const stagedFiles = $derived((wtStatus?.files ?? []).filter((f) => f.staged));
   const unstagedFiles = $derived((wtStatus?.files ?? []).filter((f) => f.unstaged || f.untracked));
+  const stagedTree = $derived(buildChangeTree(stagedFiles));
+  const unstagedTree = $derived(buildChangeTree(unstagedFiles));
   const localBranches = $derived(branches.filter((b) => !b.isRemote));
-  const remoteBranches = $derived(branches.filter((b) => b.isRemote));
+
+  const folderToggleKey = (staged: boolean, key: string): string =>
+    `${staged ? 's' : 'u'}:${key}`;
+
+  const isFolderCollapsed = (staged: boolean, key: string): boolean =>
+    Boolean(collapsedFolders[folderToggleKey(staged, key)]);
+
+  const toggleFolder = (staged: boolean, key: string): void => {
+    const k = folderToggleKey(staged, key);
+    collapsedFolders[k] = !collapsedFolders[k];
+  };
+
+  const saveRailWidth = (kind: 'changes' | 'wide', width: number): void => {
+    try {
+      localStorage.setItem(kind === 'changes' ? CHANGES_RAIL_KEY : WIDE_RAIL_KEY, String(width));
+    } catch {}
+  };
+
+  const startRailResize = (kind: 'changes' | 'wide', e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    const handle = e.currentTarget as HTMLElement;
+    const containerWidth = handle.parentElement?.getBoundingClientRect().width ?? 0;
+    handle.setPointerCapture(e.pointerId);
+    activeResize = {
+      kind,
+      startX: e.clientX,
+      startWidth: kind === 'changes' ? changesRailWidth : wideRailWidth,
+      containerWidth,
+    };
+    e.preventDefault();
+  };
+
+  const moveRailResize = (e: PointerEvent): void => {
+    if (!activeResize) return;
+    const min = activeResize.kind === 'changes' ? 180 : 220;
+    const next = clampRailWidth(
+      activeResize.startWidth + (e.clientX - activeResize.startX),
+      activeResize.containerWidth,
+      min,
+      640,
+      260,
+    );
+    if (activeResize.kind === 'changes') {
+      changesRailWidth = next;
+    } else {
+      wideRailWidth = next;
+    }
+  };
+
+  const endRailResize = (e: PointerEvent): void => {
+    if (!activeResize) return;
+    const { kind } = activeResize;
+    const handle = e.currentTarget as HTMLElement;
+    if (handle.hasPointerCapture(e.pointerId)) {
+      handle.releasePointerCapture(e.pointerId);
+    }
+    activeResize = null;
+    saveRailWidth(kind, kind === 'changes' ? changesRailWidth : wideRailWidth);
+  };
+
+  const resetRailWidth = (kind: 'changes' | 'wide'): void => {
+    if (kind === 'changes') {
+      changesRailWidth = DEFAULT_CHANGES_RAIL_WIDTH;
+      saveRailWidth('changes', changesRailWidth);
+    } else {
+      wideRailWidth = DEFAULT_WIDE_RAIL_WIDTH;
+      saveRailWidth('wide', wideRailWidth);
+    }
+  };
+
+  const nudgeRailWidth = (kind: 'changes' | 'wide', delta: number, el: HTMLElement): void => {
+    const min = kind === 'changes' ? 180 : 220;
+    const cur = kind === 'changes' ? changesRailWidth : wideRailWidth;
+    const containerWidth = el.parentElement?.getBoundingClientRect().width ?? 0;
+    const next = clampRailWidth(cur + delta, containerWidth, min, 640, 260);
+    if (kind === 'changes') changesRailWidth = next;
+    else wideRailWidth = next;
+    saveRailWidth(kind, next);
+  };
 
   const notify = (tone: 'ok' | 'err', text: string): void => {
     banner = { tone, text };
@@ -258,11 +364,7 @@
   const resetViewCaches = (): void => {
     selectedFile = null;
     activeFileDiff = null;
-    codePath = '';
-    viewingFile = null;
-    selectedCommitSha = '';
-    commitDetail = null;
-    compareResult = null;
+    collapsedFolders = {};
     selectedPRNumber = null;
     prDetail = null;
     selectedIssueNumber = null;
@@ -272,9 +374,6 @@
     workflowRuns = [];
     releases = [];
     branches = [];
-    worktrees = [];
-    compareBase = '';
-    compareHead = '';
     ghStatus = null;
     ghStatusPromise = null;
     linkRemoteOpen = false;
@@ -294,9 +393,6 @@
       .then((gh) => {
         if (seq === refreshSeq) {
           ghStatus = gh ?? null;
-          if (!compareBase && gh?.repo?.defaultBranch) {
-            compareBase = gh.repo.defaultBranch;
-          }
         }
         return gh ?? null;
       })
@@ -333,12 +429,6 @@
       const brs = (await ListBranches(proj.id, wd)) ?? [];
       if (seq !== refreshSeq) return;
       branches = brs;
-      if (!compareBase) {
-        const locals = branches.filter((b) => !b.isRemote);
-        compareBase =
-          ghStatus?.repo?.defaultBranch ||
-          (locals.some((b) => b.name === 'main') ? 'main' : locals[0]?.name || '');
-      }
     } catch {}
   };
 
@@ -362,10 +452,6 @@
       gitRevision += 1;
 
       if (info?.isGitRepo) {
-        if (!compareHead) {
-          compareHead = info.branch || '';
-        }
-
         if (changesTask) {
           await changesTask;
         } else {
@@ -375,7 +461,6 @@
         ghStatus = null;
         ghStatusPromise = null;
         branches = [];
-        worktrees = [];
         wtStatus = null;
       }
     } catch (err) {
@@ -393,21 +478,6 @@
       case 'changes':
         await loadChanges();
         break;
-      case 'code':
-        void ensureBranchesLoaded();
-        await loadCodeTree(codePath);
-        break;
-      case 'commits':
-        void ensureBranchesLoaded();
-        if (commitsMode === 'history') {
-          await loadCommits(false);
-        } else {
-          await runCompare();
-        }
-        break;
-      case 'worktrees':
-        await loadWorktreesAndBranches();
-        break;
       case 'prs':
         await loadPRs();
         break;
@@ -415,6 +485,7 @@
         await loadIssues();
         break;
       case 'actions':
+        void ensureBranchesLoaded();
         await loadActionsAndReleases();
         break;
     }
@@ -603,36 +674,62 @@
     }
   };
 
-  const handleDiscardFile = async (file: FileChange): Promise<void> => {
+  const handleDiscardFile = (file: FileChange): void => {
     if (!activeProject) return;
-    if (!confirm(`Discard changes in ${file.path}? This cannot be undone.`)) return;
-    try {
-      await DiscardFile(activeProject.id, workDir, file.path, file.untracked);
-      notify('ok', `Discarded ${file.path}`);
-      await refreshChangesOnly();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    }
+    const projId = activeProject.id;
+    const wd = workDir;
+    confirmDialog = {
+      title: file.untracked ? 'DELETE UNTRACKED FILE' : 'DISCARD CHANGES',
+      message: file.untracked
+        ? 'Permanently delete this untracked file from disk? This cannot be undone.'
+        : 'Revert all uncommitted changes in this file? This cannot be undone.',
+      detailPath: file.path,
+      confirmLabel: file.untracked ? 'DELETE FILE' : 'DISCARD',
+      busyLabel: file.untracked ? 'DELETING...' : 'DISCARDING...',
+      tone: 'danger',
+      onConfirm: async () => {
+        try {
+          await DiscardFile(projId, wd, file.path, file.untracked);
+          notify('ok', `Discarded ${file.path}`);
+          await refreshChangesOnly();
+        } catch (err) {
+          notify('err', err instanceof Error ? err.message : String(err));
+        }
+      },
+    };
   };
+
+  const syncCommitInputHeight = (): void => {
+    const el = commitInputEl;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxH = 240;
+    const next = Math.min(el.scrollHeight, maxH);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  };
+
+  $effect(() => {
+    void commitMessage;
+    void changesRailWidth;
+    syncCommitInputHeight();
+  });
 
   const handleCommit = async (andPush: boolean): Promise<void> => {
     if (!activeProject || opBusy) return;
-    const summary = commitSummary.trim();
-    if (!summary && !commitAmend) {
-      notify('err', 'Enter a commit summary message.');
+    const fullMsg = commitMessage.trim();
+    if (!fullMsg) {
+      notify('err', 'Enter a commit message.');
       return;
     }
-    const fullMsg = commitDesc.trim() ? `${summary}\n\n${commitDesc.trim()}` : summary;
     opBusy = andPush ? 'Committing & pushing...' : 'Committing...';
     try {
       // If nothing staged yet, auto-stage all changes for smooth flow.
       if (stagedFiles.length === 0 && unstagedFiles.length > 0) {
         await StageFiles(activeProject.id, workDir, []);
       }
-      await Commit(activeProject.id, workDir, fullMsg, commitAmend);
-      commitSummary = '';
-      commitDesc = '';
-      commitAmend = false;
+      await Commit(activeProject.id, workDir, fullMsg, false);
+      commitMessage = '';
       if (andPush && repoInfo?.remotes?.length) {
         const res = await Push(activeProject.id, workDir, repoInfo.defaultRemote || 'origin', repoInfo.branch || '', false, false);
         notify('ok', res.summary || 'Committed and pushed');
@@ -684,196 +781,6 @@
       await loadChanges();
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  // --- Code Browser Tab ---
-  const loadCodeTree = async (dirPath: string): Promise<void> => {
-    if (!activeProject) return;
-    loadingCode = true;
-    viewingFile = null;
-    codePath = dirPath;
-    try {
-      treeEntries = (await ListRepoTree(activeProject.id, workDir, codeRef, dirPath)) ?? [];
-    } catch (err) {
-      treeEntries = [];
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingCode = false;
-    }
-  };
-
-  const openCodeFile = async (entry: TreeEntry): Promise<void> => {
-    if (!activeProject) return;
-    if (entry.type === 'dir') {
-      await loadCodeTree(entry.path);
-      return;
-    }
-    loadingCode = true;
-    try {
-      viewingFile = await GetRepoFileContent(activeProject.id, workDir, codeRef, entry.path);
-      codeViewMode = 'table';
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingCode = false;
-    }
-  };
-
-  const viewingTable = $derived.by<TabularDataset | null>(() => {
-    if (!viewingFile) return null;
-    if (viewingFile.table) {
-      return normalizeBackendTableData(viewingFile.table);
-    }
-    if (viewingFile.binary) return null;
-    const fmt = detectTabularFormatFromPath(viewingFile.path);
-    if (fmt !== 'csv' && fmt !== 'tsv') return null;
-    const sheet = parseDelimitedText(
-      viewingFile.content ?? '',
-      fmt === 'tsv' ? '\t' : ',',
-      viewingFile.path.split('/').pop(),
-    );
-    if (sheet.headers.length === 0) return null;
-    return {
-      format: fmt,
-      fileName: viewingFile.path.split('/').pop(),
-      sheets: [sheet],
-      raw: viewingFile.content ?? '',
-      size: viewingFile.size,
-    };
-  });
-
-  const highlightedCodeLines = $derived.by(() => {
-    if (!viewingFile || viewingFile.binary) return [];
-    return highlightCodeLines(viewingFile.content ?? '', viewingFile.path);
-  });
-
-  const copyViewingFile = async (): Promise<void> => {
-    if (!viewingFile?.content) return;
-    try {
-      await navigator.clipboard.writeText(viewingFile.content);
-      codeCopied = true;
-      setTimeout(() => (codeCopied = false), 1500);
-    } catch {}
-  };
-
-  // --- Commits & Compare Tab ---
-  const loadCommits = async (append = false): Promise<void> => {
-    if (!activeProject) return;
-    loadingCommits = true;
-    try {
-      const skip = append ? commits.length : 0;
-      const list = (await ListCommits(activeProject.id, workDir, commitsRef, 40, skip, '')) ?? [];
-      commits = append ? [...commits, ...list] : list;
-      if (!append && list.length > 0 && !selectedCommitSha) {
-        await selectCommit(list[0].sha);
-      }
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingCommits = false;
-    }
-  };
-
-  const selectCommit = async (sha: string): Promise<void> => {
-    if (!activeProject) return;
-    selectedCommitSha = sha;
-    loadingCommitDetail = true;
-    try {
-      commitDetail = await GetCommitDetail(activeProject.id, workDir, sha);
-    } catch (err) {
-      commitDetail = null;
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingCommitDetail = false;
-    }
-  };
-
-  const runCompare = async (): Promise<void> => {
-    if (!activeProject || !compareBase || !compareHead) return;
-    loadingCompare = true;
-    try {
-      compareResult = await CompareRefs(activeProject.id, workDir, compareBase, compareHead);
-    } catch (err) {
-      compareResult = null;
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      loadingCompare = false;
-    }
-  };
-
-  // --- Worktrees & Branches Tab ---
-  const loadWorktreesAndBranches = async (): Promise<void> => {
-    if (!activeProject) return;
-    try {
-      const [wts, brs] = await Promise.all([
-        ListWorktrees(activeProject.id),
-        ListBranches(activeProject.id, workDir),
-      ]);
-      worktrees = wts ?? [];
-      branches = brs ?? [];
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCreateWorktree = async (e: Event): Promise<void> => {
-    e.preventDefault();
-    if (!activeProject || creatingWorktree) return;
-    const cleanBranch = wtCreateNew ? sanitizeBranchInput(wtBranchName) : wtBranchName.trim();
-    if (!cleanBranch) {
-      notify('err', 'Enter a branch name for the worktree.');
-      return;
-    }
-    creatingWorktree = true;
-    try {
-      const created = await CreateWorktree(activeProject.id, {
-        branchName: cleanBranch,
-        createNewBranch: wtCreateNew,
-        baseRef: wtBaseRef.trim(),
-        customPath: wtCustomPath.trim(),
-      });
-      wtBranchName = '';
-      wtCustomPath = '';
-      notify('ok', `Created worktree ${created.name} on ${created.branch}`);
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      creatingWorktree = false;
-    }
-  };
-
-  const handleRemoveWorktree = async (wt: WorktreeInfo, force = false): Promise<void> => {
-    if (!activeProject || opBusy) return;
-    if (!confirm(`${force ? 'Force remove' : 'Remove'} worktree "${wt.name}" (${wt.branch})?`)) return;
-    opBusy = 'Removing worktree...';
-    try {
-      await RemoveWorktree(activeProject.id, wt.path, force);
-      if (isSamePath(workDir, wt.path)) {
-        workDir = '';
-      }
-      notify('ok', `Removed worktree ${wt.name}`);
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      opBusy = '';
-    }
-  };
-
-  const handleDeleteBranch = async (branch: BranchInfo, force = false): Promise<void> => {
-    if (!activeProject || opBusy) return;
-    if (!confirm(`${force ? 'Force delete' : 'Delete'} local branch "${branch.name}"?`)) return;
-    opBusy = 'Deleting branch...';
-    try {
-      await DeleteBranch(activeProject.id, workDir, branch.name, force);
-      notify('ok', `Deleted branch ${branch.name}`);
-      await refreshAll();
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      opBusy = '';
     }
   };
 
@@ -937,20 +844,32 @@
     }
   };
 
-  const handleMergePR = async (num: number): Promise<void> => {
+  const handleMergePR = (num: number): void => {
     if (!activeProject || opBusy) return;
-    if (!confirm(`Merge PR #${num} using ${prMergeMethod}?`)) return;
-    opBusy = `Merging PR #${num}...`;
-    try {
-      const res = await MergePullRequest(activeProject.id, workDir, num, prMergeMethod, prDeleteBranch);
-      notify('ok', res.summary || `Merged PR #${num}`);
-      await loadPRs();
-      await selectPR(num);
-    } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
-    } finally {
-      opBusy = '';
-    }
+    const projId = activeProject.id;
+    const wd = workDir;
+    const method = prMergeMethod;
+    const delBranch = prDeleteBranch;
+    confirmDialog = {
+      title: `MERGE PR #${num}`,
+      message: `Merge pull request #${num} using ${method}${delBranch ? ' and delete the head branch' : ''}?`,
+      confirmLabel: 'MERGE PR',
+      busyLabel: 'MERGING...',
+      tone: 'primary',
+      onConfirm: async () => {
+        opBusy = `Merging PR #${num}...`;
+        try {
+          const res = await MergePullRequest(projId, wd, num, method, delBranch);
+          notify('ok', res.summary || `Merged PR #${num}`);
+          await loadPRs();
+          await selectPR(num);
+        } catch (err) {
+          notify('err', err instanceof Error ? err.message : String(err));
+        } finally {
+          opBusy = '';
+        }
+      },
+    };
   };
 
   const handleTogglePRState = async (pr: PullRequestSummary): Promise<void> => {
@@ -1192,30 +1111,24 @@
 
     {#if repoInfo?.isGitRepo}
       <div class="header-actions">
-        {#if (repoInfo.remotes?.length ?? 0) > 0}
-          <button type="button" class="act-btn" disabled={Boolean(opBusy)} onclick={() => void handleFetch()}>
-            FETCH
-          </button>
-          <button type="button" class="act-btn" disabled={Boolean(opBusy)} onclick={() => void handlePull()}>
-            PULL{#if repoInfo.behind > 0} ↓{repoInfo.behind}{/if}
-          </button>
-          <button
-            type="button"
-            class="act-btn primary"
-            disabled={Boolean(opBusy)}
-            onclick={() => void handlePush(false)}
-          >
-            PUSH{#if repoInfo.ahead > 0} ↑{repoInfo.ahead}{/if}
-          </button>
+        {#if opBusy}
+          <span class="operation-status" role="status">{opBusy}</span>
         {/if}
-        <button
-          type="button"
-          class="act-btn"
+        {#if (repoInfo.remotes?.length ?? 0) > 0}
+          <IconButton led="nav" icon="fetch" label="Fetch" disabled={Boolean(opBusy)} onclick={() => void handleFetch()} />
+          <IconButton led="nav" icon="pull" label="Pull" count={repoInfo.behind}
+            disabled={Boolean(opBusy)} onclick={() => void handlePull()} />
+          <IconButton led="nav" icon="push" label="Push" count={repoInfo.ahead}
+            disabled={Boolean(opBusy)} onclick={() => void handlePush(false)} />
+        {/if}
+        <IconButton
+          led="nav"
+          icon="refresh"
+          label={loadingRepo ? 'Syncing repository…' : 'Refresh repository'}
+          busy={loadingRepo}
           disabled={loadingRepo || Boolean(opBusy)}
           onclick={() => void refreshAll()}
-        >
-          {opBusy || (loadingRepo ? 'SYNCING...' : 'REFRESH')}
-        </button>
+        />
       </div>
     {/if}
   </header>
@@ -1283,9 +1196,7 @@
             placeholder="https://github.com/owner/repo.git"
             bind:value={remoteUrlInput}
           />
-          <button type="submit" class="act-btn primary" disabled={!remoteUrlInput.trim() || Boolean(opBusy)}>
-            SAVE ORIGIN
-          </button>
+          <IconButton type="submit" icon="save" label="Save origin" disabled={!remoteUrlInput.trim() || Boolean(opBusy)} />
         </form>
       {/if}
 
@@ -1309,15 +1220,6 @@
       <button type="button" class="rtab" class:active={tab === 'changes'} onclick={() => switchTab('changes')}>
         CHANGES
       </button>
-      <button type="button" class="rtab" class:active={tab === 'code'} onclick={() => switchTab('code')}>
-        CODE
-      </button>
-      <button type="button" class="rtab" class:active={tab === 'commits'} onclick={() => switchTab('commits')}>
-        COMMITS
-      </button>
-      <button type="button" class="rtab" class:active={tab === 'worktrees'} onclick={() => switchTab('worktrees')}>
-        WORKTREES
-      </button>
       <button type="button" class="rtab" class:active={tab === 'prs'} onclick={() => switchTab('prs')}>
         PULL REQUESTS
       </button>
@@ -1330,30 +1232,159 @@
     </nav>
 
     <!-- Tab Panels -->
+    {#snippet changeTree(nodes: ChangeTreeNode<FileChange>[], staged: boolean, depth: number)}
+      {#each nodes as node (node.kind === 'folder' ? `d:${node.key}` : `f:${node.key}`)}
+        {#if node.kind === 'folder'}
+          {@const collapsed = isFolderCollapsed(staged, node.key)}
+          <div class="folder-row" style="padding-left: {4 + depth * 13}px">
+            <button
+              type="button"
+              class="folder-pick"
+              aria-expanded={!collapsed}
+              title={node.key}
+              onclick={() => toggleFolder(staged, node.key)}
+            >
+              <svg class="folder-chev" class:open={!collapsed} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M4.25 2.5L7.75 6L4.25 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <svg class="folder-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M1.75 3.75A1.25 1.25 0 013 2.5h3.15c.35 0 .68.15.92.41l.86.93c.24.26.57.41.92.41H13A1.25 1.25 0 0114.25 5.5v6.75A1.25 1.25 0 0113 13.5H3a1.25 1.25 0 01-1.25-1.25V3.75z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+              </svg>
+              <span class="folder-name">{node.label}</span>
+            </button>
+            {#if staged}
+              <button
+                type="button"
+                class="row-ico"
+                title={`Unstage ${node.key}`}
+                onclick={() => void unstagePaths(node.filePaths)}
+              >
+                −
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="row-ico"
+                title={`Stage ${node.key}`}
+                onclick={() => void stagePaths(node.filePaths)}
+              >
+                +
+              </button>
+            {/if}
+          </div>
+          {#if !collapsed}
+            {@render changeTree(node.children, staged, depth + 1)}
+          {/if}
+        {:else}
+          {@const f = node.file}
+          {@const m = fileStatusMeta(f.status)}
+          <div
+            class="file-row"
+            class:selected={selectedFile?.path === f.path && Boolean(selectedFile?.staged) === staged}
+            style="padding-left: {4 + depth * 13}px"
+          >
+            <button type="button" class="file-pick" onclick={() => void selectChangedFile(f.path, staged)}>
+              <span class="st-tag" style="color: {m.color}">{m.short}</span>
+              <span class="f-path" title={f.path}>{node.name}</span>
+            </button>
+            {#if staged}
+              <button type="button" class="row-ico" title="Unstage" onclick={() => void unstagePaths([f.path])}>−</button>
+            {:else}
+              <button type="button" class="row-ico" title="Stage" onclick={() => void stagePaths([f.path])}>+</button>
+              <button type="button" class="row-ico danger" title="Discard" onclick={() => void handleDiscardFile(f)}>×</button>
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    {/snippet}
+
+    {#snippet splitResizer(kind: 'changes' | 'wide', label: string)}
+      {@const curWidth = kind === 'changes' ? changesRailWidth : wideRailWidth}
+      {@const minWidth = kind === 'changes' ? 180 : 220}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="split-resizer"
+        class:active={activeResize?.kind === kind}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={label}
+        aria-valuenow={curWidth}
+        aria-valuemin={minWidth}
+        aria-valuemax={640}
+        tabindex="0"
+        title="Drag to resize · Double-click to reset"
+        onpointerdown={(e) => startRailResize(kind, e)}
+        onpointermove={moveRailResize}
+        onpointerup={endRailResize}
+        onpointercancel={endRailResize}
+        ondblclick={() => resetRailWidth(kind)}
+        onkeydown={(e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            nudgeRailWidth(kind, -16, e.currentTarget);
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            nudgeRailWidth(kind, 16, e.currentTarget);
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            resetRailWidth(kind);
+          }
+        }}
+      ></div>
+    {/snippet}
+
     <div class="git-body">
       {#if tab === 'changes'}
-        <div class="split-layout">
-          <aside class="side-rail">
+        <div class="split-layout" class:resizing={activeResize !== null}>
+          <aside class="side-rail" style="width: {changesRailWidth}px; flex-basis: {changesRailWidth}px;">
+            <!-- Commit Box -->
+            <div class="rail-section commit-box">
+              <div class="rail-head"><span>COMMIT</span></div>
+              <textarea
+                bind:this={commitInputEl}
+                class="metal-textarea commit-msg-input"
+                rows="1"
+                placeholder="Commit message..."
+                bind:value={commitMessage}
+                oninput={syncCommitInputHeight}
+                onkeydown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCommit(false);
+                  }
+                }}
+              ></textarea>
+              <div class="commit-btns">
+                <IconButton
+                  icon="commit"
+                  label="Commit (Ctrl+Enter)"
+                  disabled={Boolean(opBusy) || !commitMessage.trim()}
+                  onclick={() => void handleCommit(false)}
+                />
+                {#if (repoInfo.remotes?.length ?? 0) > 0}
+                  <IconButton
+                    icon="commitPush"
+                    label="Commit and push"
+                    disabled={Boolean(opBusy) || !commitMessage.trim()}
+                    onclick={() => void handleCommit(true)}
+                  />
+                {/if}
+              </div>
+            </div>
+
             <div class="rail-section">
               <div class="rail-head">
                 <span>STAGED</span>
                 {#if stagedFiles.length > 0}
-                  <button type="button" class="rail-btn" onclick={() => void unstagePaths([])}>UNSTAGE ALL</button>
+                  <IconButton compact icon="remove" label="Unstage all changes" onclick={() => void unstagePaths([])} />
                 {/if}
               </div>
               {#if stagedFiles.length === 0}
                 <div class="rail-empty">No staged files</div>
               {:else}
-                {#each stagedFiles as f (f.path)}
-                  {@const m = fileStatusMeta(f.status)}
-                  <div class="file-row" class:selected={selectedFile?.path === f.path && selectedFile?.staged}>
-                    <button type="button" class="file-pick" onclick={() => void selectChangedFile(f.path, true)}>
-                      <span class="st-tag" style="color: {m.color}">{m.short}</span>
-                      <span class="f-path" title={f.path}>{f.path}</span>
-                    </button>
-                    <button type="button" class="row-ico" title="Unstage" onclick={() => void unstagePaths([f.path])}>−</button>
-                  </div>
-                {/each}
+                <div class="file-tree">
+                  {@render changeTree(stagedTree, true, 0)}
+                </div>
               {/if}
             </div>
 
@@ -1361,106 +1392,98 @@
               <div class="rail-head">
                 <span>CHANGES</span>
                 {#if unstagedFiles.length > 0}
-                  <button type="button" class="rail-btn" onclick={() => void stagePaths([])}>STAGE ALL</button>
+                  <IconButton compact icon="add" label="Stage all changes" onclick={() => void stagePaths([])} />
                 {/if}
               </div>
               {#if unstagedFiles.length === 0}
                 <div class="rail-empty">Working tree clean</div>
               {:else}
-                {#each unstagedFiles as f (f.path)}
-                  {@const m = fileStatusMeta(f.status)}
-                  <div class="file-row" class:selected={selectedFile?.path === f.path && !selectedFile?.staged}>
-                    <button type="button" class="file-pick" onclick={() => void selectChangedFile(f.path, false)}>
-                      <span class="st-tag" style="color: {m.color}">{m.short}</span>
-                      <span class="f-path" title={f.path}>{f.path}</span>
-                    </button>
-                    <button type="button" class="row-ico" title="Stage" onclick={() => void stagePaths([f.path])}>+</button>
-                    <button type="button" class="row-ico danger" title="Discard" onclick={() => void handleDiscardFile(f)}>×</button>
-                  </div>
-                {/each}
+                <div class="file-tree">
+                  {@render changeTree(unstagedTree, false, 0)}
+                </div>
               {/if}
             </div>
 
-            <!-- Commit Box -->
-            <div class="rail-section commit-box">
-              <div class="rail-head"><span>COMMIT</span></div>
-              <input
-                type="text"
-                class="metal-input"
-                placeholder="Commit summary..."
-                bind:value={commitSummary}
-                onkeydown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleCommit(false);
-                  }
-                }}
-              />
-              <textarea
-                class="metal-textarea"
-                rows="3"
-                placeholder="Extended description (optional)..."
-                bind:value={commitDesc}
-              ></textarea>
-              <label class="chk-lbl">
-                <input type="checkbox" bind:checked={commitAmend} />
-                Amend last commit
-              </label>
-              <div class="commit-btns">
-                <button
-                  type="button"
-                  class="act-btn primary"
-                  disabled={Boolean(opBusy) || (!commitSummary.trim() && !commitAmend)}
-                  onclick={() => void handleCommit(false)}
-                >
-                  COMMIT
-                </button>
-                {#if (repoInfo.remotes?.length ?? 0) > 0}
-                  <button
-                    type="button"
-                    class="act-btn accent"
-                    disabled={Boolean(opBusy) || (!commitSummary.trim() && !commitAmend)}
-                    onclick={() => void handleCommit(true)}
-                  >
-                    COMMIT & PUSH
-                  </button>
-                {/if}
-              </div>
-            </div>
-
-            <!-- Stashes -->
-            <div class="rail-section">
-              <div class="rail-head">
+            <!-- Stashes (collapsed by default) -->
+            <div class="rail-section stash-section">
+              <button
+                type="button"
+                class="rail-toggle"
+                class:open={stashesOpen}
+                aria-expanded={stashesOpen}
+                onclick={() => (stashesOpen = !stashesOpen)}
+              >
+                <svg class="rail-chev" class:open={stashesOpen} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M4.25 2.5L7.75 6L4.25 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
                 <span>STASHES</span>
-              </div>
-              <div class="stash-create">
-                <input
-                  type="text"
-                  class="metal-input sm"
-                  placeholder="Stash message..."
-                  bind:value={stashMessage}
-                />
-                <button
-                  type="button"
-                  class="rail-btn"
-                  disabled={repoInfo.changedCount === 0 || Boolean(opBusy)}
-                  onclick={() => void handleStashSave()}
+              </button>
+
+              {#if stashesOpen}
+                <form
+                  class="stash-create"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    if ((repoInfo?.changedCount ?? 0) > 0 && !opBusy) {
+                      void handleStashSave();
+                    }
+                  }}
                 >
-                  STASH
-                </button>
-              </div>
-              {#each stashes as s (s.ref)}
-                <div class="stash-row">
-                  <div class="stash-info">
-                    <span class="stash-ref">{s.ref}</span>
-                    <span class="stash-msg">{s.message}</span>
+                  <input
+                    type="text"
+                    class="metal-input sm"
+                    placeholder="Stash message..."
+                    bind:value={stashMessage}
+                  />
+                  <IconButton
+                    type="submit"
+                    icon="stash"
+                    label="Stash changes"
+                    disabled={repoInfo.changedCount === 0 || Boolean(opBusy)}
+                  />
+                </form>
+
+                {#if stashes.length === 0}
+                  <div class="rail-empty">No stashes</div>
+                {:else}
+                  <div class="stash-list">
+                    {#each stashes as s (s.ref)}
+                      {@const parsed = parseStashSummary(s.message, s.ref)}
+                      <div class="stash-row" title={`${s.ref} — ${s.message}${s.date ? ` (${s.date})` : ''}`}>
+                        <div class="stash-info">
+                          <span class="stash-msg">{parsed.summary}</span>
+                          <span class="stash-meta">
+                            {#if parsed.branch}<span class="stash-branch">{parsed.branch}</span>{/if}
+                            {#if parsed.branch && s.date}<span class="stash-sep">·</span>{/if}
+                            {#if s.date}<span class="stash-date">{s.date}</span>{/if}
+                            {#if !parsed.branch && !s.date}<span class="stash-date">{parsed.index}</span>{/if}
+                          </span>
+                        </div>
+                        <div class="stash-actions">
+                          <IconButton
+                            compact
+                            icon="pop"
+                            label={`Pop ${s.ref}`}
+                            onclick={() => void handleStashPop(s.ref)}
+                          />
+                          <button
+                            type="button"
+                            class="row-ico danger"
+                            title={`Drop ${s.ref}`}
+                            onclick={() => void handleStashDrop(s.ref)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    {/each}
                   </div>
-                  <button type="button" class="rail-btn" onclick={() => void handleStashPop(s.ref)}>POP</button>
-                  <button type="button" class="row-ico danger" title="Drop stash" onclick={() => void handleStashDrop(s.ref)}>×</button>
-                </div>
-              {/each}
+                {/if}
+              {/if}
             </div>
           </aside>
+
+          {@render splitResizer('changes', 'Resize changes sidebar')}
 
           <main class="main-pane">
             {#if loadingDiff}
@@ -1473,474 +1496,6 @@
               </div>
             {/if}
           </main>
-        </div>
-
-      {:else if tab === 'code'}
-        <div class="code-view">
-          <div class="code-toolbar">
-            <div class="breadcrumbs">
-              <button type="button" class="crumb" onclick={() => void loadCodeTree('')}>
-                {activeProject.name}
-              </button>
-              {#if codePath}
-                {#each codePath.split('/') as seg, i}
-                  {@const target = codePath.split('/').slice(0, i + 1).join('/')}
-                  <span class="crumb-sep">/</span>
-                  <button type="button" class="crumb" onclick={() => void loadCodeTree(target)}>
-                    {seg}
-                  </button>
-                {/each}
-              {/if}
-              {#if viewingFile}
-                <span class="crumb-sep">/</span>
-                <span class="crumb current">{viewingFile.path.split('/').pop()}</span>
-              {/if}
-            </div>
-
-            <div class="code-ref-wrap">
-              <span class="ref-lbl">REF</span>
-              <select
-                class="metal-select"
-                bind:value={codeRef}
-                onchange={() => void loadCodeTree(codePath)}
-              >
-                <option value="WORKING_TREE">Working Tree ({repoInfo.branch})</option>
-                {#each localBranches as b (b.name)}
-                  <option value={b.name}>{b.name}</option>
-                {/each}
-              </select>
-            </div>
-          </div>
-
-          {#if loadingCode}
-            <div class="pane-msg">Loading repository files...</div>
-          {:else if viewingFile}
-            <div class="code-file-card">
-              <div class="code-file-head">
-                <div class="cf-left">
-                  <button type="button" class="rail-btn" onclick={() => (viewingFile = null)}>← BACK</button>
-                  <span class="cf-path">{viewingFile.path}</span>
-                  {#if viewingTable?.format === 'xlsx'}
-                    <span class="cf-meta">
-                      {viewingTable.sheets.length} sheet{viewingTable.sheets.length === 1 ? '' : 's'} · {viewingFile.lineCount} rows · {formatBytes(viewingFile.size)}
-                    </span>
-                  {:else}
-                    <span class="cf-meta">{viewingFile.lineCount} lines · {formatBytes(viewingFile.size)}</span>
-                  {/if}
-                </div>
-                <div class="cf-actions">
-                  {#if viewingTable && viewingTable.format !== 'xlsx'}
-                    <div class="seg-toggle compact" role="tablist" aria-label="File view mode">
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={codeViewMode === 'table'}
-                        class="seg-btn"
-                        class:active={codeViewMode === 'table'}
-                        onclick={() => (codeViewMode = 'table')}
-                      >
-                        TABLE
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={codeViewMode === 'raw'}
-                        class="seg-btn"
-                        class:active={codeViewMode === 'raw'}
-                        onclick={() => (codeViewMode = 'raw')}
-                      >
-                        RAW
-                      </button>
-                    </div>
-                  {/if}
-                  {#if !viewingFile.binary && viewingTable?.format !== 'xlsx'}
-                    <button type="button" class="rail-btn" onclick={() => void copyViewingFile()}>
-                      {codeCopied ? 'COPIED ✓' : 'COPY RAW'}
-                    </button>
-                  {/if}
-                </div>
-              </div>
-
-              {#if viewingFile.binary}
-                <div class="pane-msg">Binary file ({formatBytes(viewingFile.size)}) - preview not available.</div>
-              {:else if viewingTable && (viewingTable.format === 'xlsx' || codeViewMode === 'table')}
-                <DataTableViewer
-                  format={viewingTable.format}
-                  label={viewingFile.path}
-                  sheets={viewingTable.sheets}
-                  raw={viewingTable.raw}
-                  embedded={true}
-                  maxHeight="min(68vh, 720px)"
-                />
-              {:else}
-                <div class="code-lines-wrap">
-                  <table class="code-table">
-                    <tbody>
-                      {#each highlightedCodeLines as htmlLine, idx}
-                        <tr>
-                          <td class="cl-num">{idx + 1}</td>
-                          <td class="cl-src"><pre class="hljs-code">{@html htmlLine || ' '}</pre></td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-            </div>
-          {:else}
-            <div class="tree-card">
-              {#if codePath}
-                {@const parentPath = codePath.split('/').slice(0, -1).join('/')}
-                <button type="button" class="tree-row up" onclick={() => void loadCodeTree(parentPath)}>
-                  <span class="t-name">..</span>
-                  <span class="t-msg">Parent directory</span>
-                  <span class="t-date"></span>
-                </button>
-              {/if}
-              {#each treeEntries as entry (entry.path)}
-                <button type="button" class="tree-row" onclick={() => void openCodeFile(entry)}>
-                  <span class="t-name">
-                    <span class="t-ico {entry.type}">{entry.type === 'dir' ? '▸' : '·'}</span>
-                    {entry.name}
-                  </span>
-                  <span class="t-msg">{entry.lastCommitMessage || ''}</span>
-                  <span class="t-date">{entry.lastCommitDate || (entry.type === 'file' ? formatBytes(entry.size) : '')}</span>
-                </button>
-              {:else}
-                <div class="pane-msg">Empty directory.</div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-
-      {:else if tab === 'commits'}
-        <div class="commits-top">
-          <div class="seg-toggle">
-            <button
-              type="button"
-              class="seg-btn"
-              class:active={commitsMode === 'history'}
-              onclick={() => {
-                commitsMode = 'history';
-                void loadCommits(false);
-              }}
-            >
-              COMMIT LOG
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              class:active={commitsMode === 'compare'}
-              onclick={() => {
-                commitsMode = 'compare';
-                void runCompare();
-              }}
-            >
-              COMPARE BRANCHES
-            </button>
-          </div>
-
-          {#if commitsMode === 'history'}
-            <select class="metal-select" bind:value={commitsRef} onchange={() => void loadCommits(false)}>
-              <option value="">Current HEAD ({repoInfo.branch})</option>
-              {#each branches as b (b.name)}
-                <option value={b.name}>{b.name}</option>
-              {/each}
-            </select>
-          {:else}
-            <div class="compare-controls">
-              <span class="ref-lbl">BASE</span>
-              <select class="metal-select" bind:value={compareBase} onchange={() => void runCompare()}>
-                {#each branches as b (b.name)}
-                  <option value={b.name}>{b.name}</option>
-                {/each}
-              </select>
-              <span class="ref-lbl">← HEAD</span>
-              <select class="metal-select" bind:value={compareHead} onchange={() => void runCompare()}>
-                {#each branches as b (b.name)}
-                  <option value={b.name}>{b.name}</option>
-                {/each}
-              </select>
-              <button type="button" class="act-btn" onclick={() => void runCompare()}>COMPARE</button>
-            </div>
-          {/if}
-        </div>
-
-        {#if commitsMode === 'history'}
-          <div class="split-layout">
-            <aside class="side-rail wide">
-              {#if loadingCommits && commits.length === 0}
-                <div class="pane-msg">Loading commits...</div>
-              {:else if commits.length === 0}
-                <div class="pane-msg">No commits on this branch yet.</div>
-              {:else}
-                {#each commits as c (c.sha)}
-                  <button
-                    type="button"
-                    class="commit-row"
-                    class:selected={selectedCommitSha === c.sha}
-                    onclick={() => void selectCommit(c.sha)}
-                  >
-                    <div class="cr-top">
-                      <span class="cr-subj">{c.subject}</span>
-                      <span class="sha-pill">{c.shortSha}</span>
-                    </div>
-                    <div class="cr-meta">
-                      <span>{c.authorName}</span>
-                      <span>·</span>
-                      <span>{c.relativeDate}</span>
-                    </div>
-                    {#if (c.refs?.length ?? 0) > 0}
-                      <div class="cr-refs">
-                        {#each c.refs as r}
-                          <span class="ref-pill">{r}</span>
-                        {/each}
-                      </div>
-                    {/if}
-                  </button>
-                {/each}
-                <button
-                  type="button"
-                  class="load-more-btn"
-                  disabled={loadingCommits}
-                  onclick={() => void loadCommits(true)}
-                >
-                  {loadingCommits ? 'LOADING...' : 'LOAD MORE COMMITS'}
-                </button>
-              {/if}
-            </aside>
-
-            <main class="main-pane">
-              {#if loadingCommitDetail}
-                <div class="pane-msg">Loading commit diff...</div>
-              {:else if commitDetail}
-                <div class="detail-head-card">
-                  <div class="dh-top">
-                    <h3>{commitDetail.commit.subject}</h3>
-                    <span class="sha-pill lg">{commitDetail.commit.shortSha}</span>
-                  </div>
-                  {#if commitDetail.commit.body}
-                    <pre class="commit-body">{commitDetail.commit.body}</pre>
-                  {/if}
-                  <div class="dh-stats">
-                    <span>{commitDetail.commit.authorName}</span>
-                    <span>·</span>
-                    <span>{commitDetail.commit.relativeDate}</span>
-                    <span>·</span>
-                    <span>{commitDetail.filesChanged} file{commitDetail.filesChanged === 1 ? '' : 's'}</span>
-                    <span class="stat-add">+{commitDetail.additions}</span>
-                    <span class="stat-del">-{commitDetail.deletions}</span>
-                  </div>
-                </div>
-                <GitDiffViewer diffs={commitDetail.diffs ?? []} />
-              {:else}
-                <div class="pane-msg">Select a commit to inspect its files and diff.</div>
-              {/if}
-            </main>
-          </div>
-        {:else}
-          <div class="compare-body">
-            {#if loadingCompare}
-              <div class="pane-msg">Comparing {compareBase}...{compareHead}...</div>
-            {:else if compareResult}
-              <div class="detail-head-card">
-                <div class="dh-top">
-                  <h3>Comparing <code>{compareResult.baseRef}</code> ... <code>{compareResult.headRef}</code></h3>
-                  {#if repoInfo?.hasGitHubRemote}
-                    <button
-                      type="button"
-                      class="act-btn primary"
-                      onclick={() => {
-                        newPRBase = compareResult!.baseRef;
-                        newPRHead = compareResult!.headRef;
-                        newPROpen = true;
-                        switchTab('prs');
-                      }}
-                    >
-                      CREATE PULL REQUEST
-                    </button>
-                  {/if}
-                </div>
-                <div class="dh-stats">
-                  <span>{compareResult.ahead} commit{compareResult.ahead === 1 ? '' : 's'} ahead</span>
-                  <span>·</span>
-                  <span>{compareResult.behind} behind</span>
-                  <span>·</span>
-                  <span>{compareResult.filesChanged} files changed</span>
-                  <span class="stat-add">+{compareResult.additions}</span>
-                  <span class="stat-del">-{compareResult.deletions}</span>
-                </div>
-              </div>
-              <GitDiffViewer diffs={compareResult.diffs ?? []} emptyMessage="No file differences between these refs." />
-            {:else}
-              <div class="pane-msg">Choose two refs to compare.</div>
-            {/if}
-          </div>
-        {/if}
-
-      {:else if tab === 'worktrees'}
-        <div class="wt-page">
-          <form class="wt-create-card" onsubmit={handleCreateWorktree}>
-            <div class="card-head">
-              <span>CREATE ISOLATED WORKTREE</span>
-              <span class="card-sub">Separate working directory & independent agent locks</span>
-            </div>
-            <div class="wt-form-grid">
-              <div class="wt-toggle-col">
-                <button
-                  type="button"
-                  class="seg-btn"
-                  class:active={wtCreateNew}
-                  onclick={() => (wtCreateNew = true)}
-                >
-                  New Branch
-                </button>
-                <button
-                  type="button"
-                  class="seg-btn"
-                  class:active={!wtCreateNew}
-                  onclick={() => (wtCreateNew = false)}
-                >
-                  Existing Branch
-                </button>
-              </div>
-
-              {#if wtCreateNew}
-                <input
-                  type="text"
-                  class="metal-input"
-                  placeholder="Branch name (e.g. feat/auth-flow)"
-                  bind:value={wtBranchName}
-                  disabled={creatingWorktree}
-                />
-                <select class="metal-select" bind:value={wtBaseRef} disabled={creatingWorktree}>
-                  <option value="">Base: current HEAD ({repoInfo.branch})</option>
-                  {#each localBranches as b (b.name)}
-                    <option value={b.name}>Base: {b.name}</option>
-                  {/each}
-                </select>
-              {:else}
-                <select class="metal-select" bind:value={wtBranchName} disabled={creatingWorktree}>
-                  <option value="">Pick existing branch...</option>
-                  {#each branches.filter((b) => !b.worktreePath) as b (b.name)}
-                    <option value={b.name}>{b.name}</option>
-                  {/each}
-                </select>
-              {/if}
-
-              <input
-                type="text"
-                class="metal-input"
-                placeholder="Custom path (optional — defaults to ~/.steel/worktrees)"
-                bind:value={wtCustomPath}
-                disabled={creatingWorktree}
-              />
-
-              <button
-                type="submit"
-                class="act-btn primary"
-                disabled={creatingWorktree || !wtBranchName.trim()}
-              >
-                {creatingWorktree ? 'CREATING...' : '+ CREATE WORKTREE'}
-              </button>
-            </div>
-          </form>
-
-          <div class="wt-grid">
-            {#each worktrees as wt (wt.path)}
-              {@const isCurrent = isSamePath(wt.path, workDir || repoInfo.workDir)}
-              <article class="wt-card" class:active={isCurrent}>
-                <div class="wt-card-top">
-                  <div class="wt-badges">
-                    <span class="tag {wt.isMain ? 'muted' : 'wt'}">{wt.isMain ? 'MAIN' : 'WORKTREE'}</span>
-                    <span class="wt-branch">{wt.branch || wt.headSha}</span>
-                    {#if wt.dirty}
-                      <span class="tag warn">{wt.changedCount} uncommitted</span>
-                    {:else}
-                      <span class="tag ok">CLEAN</span>
-                    {/if}
-                  </div>
-                  <span class="sha-pill">{wt.headSha}</span>
-                </div>
-                <div class="wt-path" title={wt.path}>{wt.path}</div>
-                <div class="wt-card-actions">
-                  {#if onStartChatInWorktree}
-                    <button
-                      type="button"
-                      class="act-btn primary"
-                      onclick={() => onStartChatInWorktree?.(activeProject, wt.isMain ? '' : wt.path)}
-                    >
-                      START CHAT HERE
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    class="act-btn"
-                    onclick={() => {
-                      workDir = wt.isMain ? '' : wt.path;
-                      void refreshAll();
-                    }}
-                  >
-                    {isCurrent ? 'ACTIVE' : 'INSPECT'}
-                  </button>
-                  <button
-                    type="button"
-                    class="act-btn"
-                    onclick={() => void OpenWorktreeFolder(activeProject.id, wt.isMain ? '' : wt.path)}
-                  >
-                    FOLDER
-                  </button>
-                  {#if !wt.isMain}
-                    <button
-                      type="button"
-                      class="act-btn danger"
-                      onclick={() => void handleRemoveWorktree(wt, wt.dirty)}
-                    >
-                      REMOVE
-                    </button>
-                  {/if}
-                </div>
-              </article>
-            {/each}
-          </div>
-
-          <div class="branches-table-card">
-            <div class="card-head">
-              <span>LOCAL BRANCHES</span>
-              <span class="card-sub">Remotes: {remoteBranches.length}</span>
-            </div>
-            <div class="br-rows">
-              {#each localBranches as b (b.name)}
-                <div class="br-row">
-                  <div class="br-left">
-                    <span class="br-name" class:current={b.isCurrent}>{b.name}</span>
-                    {#if b.isCurrent}<span class="tag ok">CURRENT</span>{/if}
-                    {#if b.upstream}<span class="tag muted">→ {b.upstream}</span>{/if}
-                    {#if b.ahead > 0}<span class="tag ok">↑{b.ahead}</span>{/if}
-                    {#if b.behind > 0}<span class="tag warn">↓{b.behind}</span>{/if}
-                    <span class="br-subj">{b.commitSubject}</span>
-                  </div>
-                  <div class="br-right">
-                    <span class="br-date">{b.commitDate}</span>
-                    {#if (repoInfo.remotes?.length ?? 0) > 0}
-                      <button
-                        type="button"
-                        class="rail-btn"
-                        onclick={() => void Push(activeProject.id, workDir, repoInfo!.defaultRemote || 'origin', b.name, true, false).then((r) => { notify('ok', r.summary); void refreshAll(); }).catch((e) => notify('err', String(e)))}
-                      >
-                        PUSH
-                      </button>
-                    {/if}
-                    {#if !b.isCurrent && !b.worktreePath}
-                      <button type="button" class="rail-btn danger" onclick={() => void handleDeleteBranch(b, false)}>
-                        DELETE
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
         </div>
 
       {:else if tab === 'prs'}
@@ -1974,9 +1529,10 @@
                 </button>
               {/each}
             </div>
-            <button
-              type="button"
-              class="act-btn primary"
+            <IconButton
+              icon={newPROpen ? 'close' : 'add'}
+              label={newPROpen ? 'Close pull request form' : 'New pull request'}
+              aria-expanded={newPROpen}
               onclick={() => {
                 newPROpen = !newPROpen;
                 if (newPROpen) {
@@ -1984,9 +1540,7 @@
                   newPRHead = repoInfo?.branch || '';
                 }
               }}
-            >
-              {newPROpen ? 'CLOSE FORM' : '+ NEW PULL REQUEST'}
-            </button>
+            />
           </div>
 
           {#if newPROpen}
@@ -2003,15 +1557,13 @@
               <div class="form-foot">
                 <label class="chk-lbl"><input type="checkbox" bind:checked={newPRDraft} /> Draft PR</label>
                 <label class="chk-lbl"><input type="checkbox" bind:checked={newPRAutoPush} /> Push branch first</label>
-                <button type="submit" class="act-btn primary" disabled={!newPRTitle.trim() || Boolean(opBusy)}>
-                  CREATE PULL REQUEST
-                </button>
+                <IconButton type="submit" icon="send" label="Create pull request" disabled={!newPRTitle.trim() || Boolean(opBusy)} />
               </div>
             </form>
           {/if}
 
-          <div class="split-layout">
-            <aside class="side-rail wide">
+          <div class="split-layout" class:resizing={activeResize !== null}>
+            <aside class="side-rail wide" style="width: {wideRailWidth}px; flex-basis: {wideRailWidth}px;">
               {#if loadingPRs}
                 <div class="pane-msg">Loading pull requests...</div>
               {:else if prs.length === 0}
@@ -2048,6 +1600,8 @@
               {/if}
             </aside>
 
+            {@render splitResizer('wide', 'Resize pull requests sidebar')}
+
             <main class="main-pane">
               {#if loadingPRDetail}
                 <div class="pane-msg">Loading PR details & diff...</div>
@@ -2061,17 +1615,13 @@
                       <h3>#{pr.number} {pr.title}</h3>
                     </div>
                     <div class="dh-actions">
-                      <button type="button" class="act-btn" onclick={() => void handleCheckoutPR(pr.number)}>
-                        CHECKOUT
-                      </button>
+                      <IconButton compact icon="checkout" label="Check out pull request" onclick={() => void handleCheckoutPR(pr.number)} />
                       {#if pr.state === 'OPEN' || pr.state === 'CLOSED'}
-                        <button type="button" class="act-btn" onclick={() => void handleTogglePRState(pr)}>
-                          {pr.state === 'OPEN' ? 'CLOSE' : 'REOPEN'}
-                        </button>
+                        <IconButton compact danger={pr.state === 'OPEN'} icon={pr.state === 'OPEN' ? 'closePr' : 'reset'}
+                          label={pr.state === 'OPEN' ? 'Close pull request' : 'Reopen pull request'}
+                          onclick={() => void handleTogglePRState(pr)} />
                       {/if}
-                      <button type="button" class="act-btn" onclick={() => void OpenExternalURL(pr.url)}>
-                        GITHUB ↗
-                      </button>
+                      <IconButton compact icon="external" label="Open pull request on GitHub" onclick={() => void OpenExternalURL(pr.url)} />
                     </div>
                   </div>
                   <div class="dh-stats">
@@ -2092,9 +1642,7 @@
                         <option value="rebase">Rebase and merge</option>
                       </select>
                       <label class="chk-lbl"><input type="checkbox" bind:checked={prDeleteBranch} /> Delete branch</label>
-                      <button type="button" class="act-btn primary" disabled={Boolean(opBusy)} onclick={() => void handleMergePR(pr.number)}>
-                        MERGE PR
-                      </button>
+                      <IconButton icon="merge" label="Merge pull request" disabled={Boolean(opBusy)} onclick={() => void handleMergePR(pr.number)} />
                     </div>
                   {/if}
 
@@ -2119,7 +1667,7 @@
                             <span class="st-pill" style="color: {m.color}">{m.short}</span>
                             <span class="check-name">{c.name}</span>
                             {#if c.url}
-                              <button type="button" class="rail-btn" onclick={() => void OpenExternalURL(c.url)}>LOGS ↗</button>
+                              <IconButton compact icon="external" label={`Open logs for ${c.name}`} onclick={() => void OpenExternalURL(c.url)} />
                             {/if}
                           </div>
                         {/each}
@@ -2142,9 +1690,7 @@
                   <form class="comment-form" onsubmit={handleCommentPR}>
                     <textarea class="metal-textarea" rows="3" placeholder="Leave a comment on this pull request..." bind:value={prCommentDraft}></textarea>
                     <div class="form-foot">
-                      <button type="submit" class="act-btn primary" disabled={!prCommentDraft.trim() || Boolean(opBusy)}>
-                        COMMENT
-                      </button>
+                      <IconButton type="submit" icon="send" label="Post comment" disabled={!prCommentDraft.trim() || Boolean(opBusy)} />
                     </div>
                   </form>
                 {:else}
@@ -2182,9 +1728,8 @@
                 </button>
               {/each}
             </div>
-            <button type="button" class="act-btn primary" onclick={() => (newIssueOpen = !newIssueOpen)}>
-              {newIssueOpen ? 'CLOSE FORM' : '+ NEW ISSUE'}
-            </button>
+            <IconButton icon={newIssueOpen ? 'close' : 'add'} label={newIssueOpen ? 'Close issue form' : 'New issue'}
+              aria-expanded={newIssueOpen} onclick={() => (newIssueOpen = !newIssueOpen)} />
           </div>
 
           {#if newIssueOpen}
@@ -2194,15 +1739,13 @@
               <input type="text" class="metal-input" placeholder="Labels (comma-separated, optional)" bind:value={newIssueLabels} />
               <textarea class="metal-textarea" rows="4" placeholder="Issue details (Markdown)..." bind:value={newIssueBody}></textarea>
               <div class="form-foot">
-                <button type="submit" class="act-btn primary" disabled={!newIssueTitle.trim() || Boolean(opBusy)}>
-                  CREATE ISSUE
-                </button>
+                <IconButton type="submit" icon="send" label="Create issue" disabled={!newIssueTitle.trim() || Boolean(opBusy)} />
               </div>
             </form>
           {/if}
 
-          <div class="split-layout">
-            <aside class="side-rail wide">
+          <div class="split-layout" class:resizing={activeResize !== null}>
+            <aside class="side-rail wide" style="width: {wideRailWidth}px; flex-basis: {wideRailWidth}px;">
               {#if loadingIssues}
                 <div class="pane-msg">Loading issues...</div>
               {:else if issues.length === 0}
@@ -2238,6 +1781,8 @@
               {/if}
             </aside>
 
+            {@render splitResizer('wide', 'Resize issues sidebar')}
+
             <main class="main-pane">
               {#if loadingIssueDetail}
                 <div class="pane-msg">Loading issue...</div>
@@ -2250,15 +1795,11 @@
                       <h3>#{iss.number} {iss.title}</h3>
                     </div>
                     <div class="dh-actions">
-                      <button type="button" class="act-btn accent" onclick={() => void handleImportIssueAsTicket(issueDetail!)}>
-                        + IMPORT AS TICKET
-                      </button>
-                      <button type="button" class="act-btn" onclick={() => void handleToggleIssueState(iss)}>
-                        {iss.state === 'OPEN' ? 'CLOSE' : 'REOPEN'}
-                      </button>
-                      <button type="button" class="act-btn" onclick={() => void OpenExternalURL(iss.url)}>
-                        GITHUB ↗
-                      </button>
+                      <IconButton compact icon="ticket" label="Import issue as ticket" onclick={() => void handleImportIssueAsTicket(issueDetail!)} />
+                      <IconButton compact icon={iss.state === 'OPEN' ? 'resolve' : 'reset'}
+                        label={iss.state === 'OPEN' ? 'Close issue' : 'Reopen issue'}
+                        onclick={() => void handleToggleIssueState(iss)} />
+                      <IconButton compact icon="external" label="Open issue on GitHub" onclick={() => void OpenExternalURL(iss.url)} />
                     </div>
                   </div>
                   <div class="dh-stats">
@@ -2282,9 +1823,7 @@
                 <form class="comment-form" onsubmit={handleCommentIssue}>
                   <textarea class="metal-textarea" rows="3" placeholder="Add a comment..." bind:value={issueCommentDraft}></textarea>
                   <div class="form-foot">
-                    <button type="submit" class="act-btn primary" disabled={!issueCommentDraft.trim() || Boolean(opBusy)}>
-                      COMMENT
-                    </button>
+                    <IconButton type="submit" icon="send" label="Post comment" disabled={!issueCommentDraft.trim() || Boolean(opBusy)} />
                   </div>
                 </form>
               {:else}
@@ -2318,9 +1857,8 @@
                   {/each}
                 </select>
               </div>
-              <button type="button" class="act-btn" disabled={loadingActions} onclick={() => void loadActionsAndReleases()}>
-                {loadingActions ? 'LOADING...' : 'REFRESH RUNS'}
-              </button>
+              <IconButton icon="refresh" label={loadingActions ? 'Loading runs…' : 'Refresh runs'}
+                busy={loadingActions} disabled={loadingActions} onclick={() => void loadActionsAndReleases()} />
             </div>
 
             <div class="branches-table-card">
@@ -2342,16 +1880,10 @@
                       <div class="br-right">
                         <span class="br-date">{formatCompactTime(r.updatedAt)}</span>
                         {#if r.conclusion === 'failure'}
-                          <button type="button" class="rail-btn" onclick={() => void handleRerunWorkflow(r.id, true)}>
-                            RERUN FAILED
-                          </button>
+                          <IconButton compact icon="retryFailed" label="Rerun failed jobs" onclick={() => void handleRerunWorkflow(r.id, true)} />
                         {/if}
-                        <button type="button" class="rail-btn" onclick={() => void handleRerunWorkflow(r.id, false)}>
-                          RERUN
-                        </button>
-                        <button type="button" class="rail-btn" onclick={() => void OpenExternalURL(r.url)}>
-                          OPEN ↗
-                        </button>
+                        <IconButton compact icon="reset" label="Rerun all jobs" onclick={() => void handleRerunWorkflow(r.id, false)} />
+                        <IconButton compact icon="external" label="Open workflow run on GitHub" onclick={() => void OpenExternalURL(r.url)} />
                       </div>
                     </div>
                   {/each}
@@ -2376,9 +1908,7 @@
                       </div>
                       <div class="br-right">
                         <span class="br-date">{formatCompactTime(rel.publishedAt)}</span>
-                        <button type="button" class="rail-btn" onclick={() => void OpenExternalURL(rel.url)}>
-                          OPEN ↗
-                        </button>
+                        <IconButton compact icon="external" label={`Open release ${rel.tagName} on GitHub`} onclick={() => void OpenExternalURL(rel.url)} />
                       </div>
                     </div>
                   {/each}
@@ -2390,7 +1920,77 @@
       {/if}
     </div>
   {/if}
+
+  {#if confirmDialog}
+    {@const dlg = confirmDialog}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      class="git-confirm-backdrop"
+      onpointerdown={(e) => {
+        confirmBackdropDown = e.target === e.currentTarget;
+      }}
+      onclick={(e) => {
+        const shouldClose = confirmBackdropDown && e.target === e.currentTarget;
+        confirmBackdropDown = false;
+        if (shouldClose) closeConfirmDialog();
+      }}
+    >
+      <div
+        class="git-confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="git-confirm-title"
+        aria-describedby="git-confirm-copy"
+      >
+        <div class="git-confirm-head">
+          <h2 id="git-confirm-title" class="git-confirm-title" class:danger={dlg.tone === 'danger'}>
+            {dlg.title}
+          </h2>
+        </div>
+
+        <p id="git-confirm-copy" class="git-confirm-copy">{dlg.message}</p>
+
+        {#if dlg.detailPath}
+          {@const parts = splitDisplayPath(dlg.detailPath)}
+          <div class="git-confirm-path" title={dlg.detailPath}>
+            {#if parts.dir}<span class="gcp-dir">{parts.dir}</span>{/if}<span class="gcp-name">{parts.name}</span>
+          </div>
+        {/if}
+
+        <div class="git-confirm-actions">
+          <button
+            bind:this={confirmCancelBtn}
+            type="button"
+            class="git-confirm-btn"
+            disabled={confirmBusy}
+            onclick={closeConfirmDialog}
+          >
+            CANCEL
+          </button>
+          <button
+            type="button"
+            class="git-confirm-btn"
+            class:danger={dlg.tone === 'danger'}
+            class:primary={dlg.tone === 'primary'}
+            disabled={confirmBusy}
+            onclick={() => void runConfirmDialog()}
+          >
+            {confirmBusy ? dlg.busyLabel : dlg.confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </section>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && confirmDialog && !confirmBusy) {
+      e.preventDefault();
+      closeConfirmDialog();
+    }
+  }}
+/>
 
 <style>
   .git-page {
@@ -2469,7 +2069,13 @@
   .header-actions {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 4px;
+  }
+
+  .operation-status {
+    color: #a1a1aa;
+    font-size: 11px;
+    margin-right: 4px;
   }
 
   .act-btn {
@@ -2504,26 +2110,6 @@
     text-shadow:
       0 0 3px rgba(244, 244, 245, 0.42),
       0 0 8px rgba(161, 161, 170, 0.22);
-  }
-
-  .act-btn.accent {
-    color: #71717a;
-  }
-
-  .act-btn.accent:hover:not(:disabled) {
-    color: #e4e4e7;
-    text-shadow:
-      0 0 3px rgba(228, 228, 231, 0.36),
-      0 0 7px rgba(161, 161, 170, 0.18);
-  }
-
-  .act-btn.danger {
-    color: #71717a;
-  }
-
-  .act-btn.danger:hover:not(:disabled) {
-    color: #f87171;
-    text-shadow: 0 0 6px rgba(248, 113, 113, 0.32);
   }
 
   .act-btn.lg {
@@ -2657,14 +2243,49 @@
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
-    gap: 16px;
+    gap: 0;
     padding: 2px 20px 18px;
     overflow: hidden;
+  }
+
+  .split-layout.resizing {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  .split-resizer {
+    flex: 0 0 16px;
+    width: 16px;
+    position: relative;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+
+  .split-resizer::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 14px;
+    bottom: 14px;
+    width: 2px;
+    transform: translateX(-50%);
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.04);
+    transition: background 140ms ease, box-shadow 140ms ease;
+  }
+
+  .split-resizer:hover::after,
+  .split-resizer:focus-visible::after,
+  .split-resizer.active::after {
+    background: rgba(228, 228, 231, 0.32);
+    box-shadow: 0 0 6px rgba(228, 228, 231, 0.16);
   }
 
   .side-rail {
     width: 272px;
     flex: 0 0 272px;
+    min-width: 180px;
     border: 1px solid #09090b;
     border-radius: 12px;
     background: #141417;
@@ -2680,6 +2301,7 @@
   .side-rail.wide {
     width: 332px;
     flex: 0 0 332px;
+    min-width: 220px;
   }
 
   .rail-section {
@@ -2703,43 +2325,81 @@
       0 0.75px 0 rgba(255, 255, 255, 0.14);
   }
 
-  .rail-btn {
-    border: none;
-    background: transparent;
-    color: #52525b;
-    font-size: 8.5px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    padding: 2px 3px;
-    border-radius: 4px;
-    cursor: pointer;
-    text-shadow:
-      0 -1px 0 rgba(0, 0, 0, 0.95),
-      0 0.75px 0 rgba(255, 255, 255, 0.12);
-    transition: color 140ms ease, text-shadow 140ms ease;
-  }
-
-  .rail-btn:hover:not(:disabled) {
-    color: #e4e4e7;
-    text-shadow:
-      0 0 3px rgba(228, 228, 231, 0.34),
-      0 0 7px rgba(161, 161, 170, 0.16);
-  }
-
-  .rail-btn.danger:hover:not(:disabled) {
-    color: #f87171;
-    text-shadow: 0 0 6px rgba(248, 113, 113, 0.32);
-  }
-
-  .rail-btn:disabled {
-    opacity: 0.32;
-    cursor: default;
-  }
-
   .rail-empty {
     font-size: 11px;
     color: #3f3f46;
     padding: 2px 3px;
+  }
+
+  .file-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .folder-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 6px;
+    padding: 1px 4px;
+    transition: background 120ms ease;
+  }
+
+  .folder-row:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  .folder-pick {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: #71717a;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 2px;
+    cursor: pointer;
+    text-align: left;
+    transition: color 120ms ease;
+  }
+
+  .folder-row:hover .folder-pick {
+    color: #d4d4d8;
+  }
+
+  .folder-chev {
+    width: 10px;
+    height: 10px;
+    flex: 0 0 auto;
+    color: #52525b;
+    transition: transform 140ms ease, color 120ms ease;
+  }
+
+  .folder-chev.open {
+    transform: rotate(90deg);
+  }
+
+  .folder-ico {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+    color: #52525b;
+    transition: color 120ms ease;
+  }
+
+  .folder-row:hover .folder-chev,
+  .folder-row:hover .folder-ico {
+    color: #a1a1aa;
+  }
+
+  .folder-name {
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .file-row {
@@ -2813,6 +2473,8 @@
     transition: opacity 120ms ease, color 120ms ease;
   }
 
+  .folder-row:hover .row-ico,
+  .folder-row:focus-within .row-ico,
   .file-row:hover .row-ico,
   .file-row:focus-within .row-ico,
   .file-row.selected .row-ico {
@@ -2829,28 +2491,90 @@
 
   .commit-box {
     gap: 7px;
-    padding-top: 12px;
+    padding-top: 8px;
+    padding-bottom: 10px;
   }
 
   .commit-btns {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 6px;
     padding: 2px 2px 0;
+  }
+
+  .stash-section {
+    padding-top: 10px;
+  }
+
+  .rail-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding: 3px 2px;
+    border: none;
+    background: transparent;
+    color: #46464f;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    cursor: pointer;
+    text-align: left;
+    text-shadow:
+      0 -1px 0 rgba(0, 0, 0, 0.95),
+      0 0.75px 0 rgba(255, 255, 255, 0.14);
+    transition: color 140ms ease, text-shadow 140ms ease;
+  }
+
+  .rail-toggle:hover,
+  .rail-toggle.open {
+    color: #a1a1aa;
+  }
+
+  .rail-toggle:hover {
+    color: #e4e4e7;
+    text-shadow:
+      0 0 3px rgba(228, 228, 231, 0.3),
+      0 0 7px rgba(161, 161, 170, 0.14);
+  }
+
+  .rail-chev {
+    width: 10px;
+    height: 10px;
+    flex: 0 0 auto;
+    color: currentColor;
+    transition: transform 140ms ease;
+  }
+
+  .rail-chev.open {
+    transform: rotate(90deg);
   }
 
   .stash-create {
     display: flex;
     align-items: center;
     gap: 8px;
+    padding-top: 2px;
+  }
+
+  .stash-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 2px;
   }
 
   .stash-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 4px 2px;
-    font-size: 11px;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    transition: background 120ms ease;
+  }
+
+  .stash-row:hover {
+    background: rgba(255, 255, 255, 0.035);
   }
 
   .stash-info {
@@ -2858,21 +2582,66 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
-  }
-
-  .stash-ref {
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    font-size: 10px;
-    color: #a1a1aa;
+    gap: 2px;
   }
 
   .stash-msg {
-    font-size: 10.5px;
-    color: #52525b;
+    font-size: 11px;
+    color: #c8c8d0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    transition: color 120ms ease;
+  }
+
+  .stash-row:hover .stash-msg {
+    color: #f4f4f5;
+  }
+
+  .stash-meta {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    color: #52525b;
+    min-width: 0;
+  }
+
+  .stash-branch {
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    color: #63636e;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stash-sep {
+    color: #3a3a42;
+    flex: 0 0 auto;
+  }
+
+  .stash-date {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .stash-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .stash-row:hover .stash-actions,
+  .stash-row:focus-within .stash-actions {
+    opacity: 1;
+  }
+
+  .stash-row:hover .row-ico,
+  .stash-row:focus-within .row-ico {
+    opacity: 1;
   }
 
   .main-pane {
@@ -2935,6 +2704,17 @@
     resize: vertical;
     font-family: inherit;
     line-height: 1.5;
+  }
+
+  .metal-textarea.commit-msg-input {
+    resize: none;
+    overflow-y: hidden;
+    min-height: 31px;
+    max-height: 240px;
+  }
+
+  .metal-textarea.commit-msg-input::-webkit-resizer {
+    display: none;
   }
 
   .chk-lbl {
@@ -3019,10 +2799,7 @@
       0 0.75px 0 rgba(255, 255, 255, 0.14);
   }
 
-  .tree-card,
-  .code-file-card,
   .branches-table-card,
-  .wt-create-card,
   .create-card,
   .checks-card {
     background: #141417;
@@ -3034,132 +2811,6 @@
       0 1px 0 rgba(255, 255, 255, 0.04);
   }
 
-  .tree-row {
-    width: 100%;
-    padding: 8px 14px;
-    border: none;
-    background: transparent;
-    color: #d4d4d8;
-    display: grid;
-    grid-template-columns: minmax(180px, 1.2fr) minmax(160px, 2fr) auto;
-    gap: 14px;
-    align-items: center;
-    text-align: left;
-    cursor: pointer;
-    font-size: 11.5px;
-    transition: background 120ms ease, color 120ms ease;
-  }
-
-  .tree-row:hover {
-    background: rgba(255, 255, 255, 0.035);
-    color: #f4f4f5;
-  }
-
-  .t-name {
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .t-ico.dir {
-    color: #a1a1aa;
-  }
-
-  .t-ico.file {
-    color: #52525b;
-  }
-
-  .t-msg {
-    color: #63636e;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .t-date {
-    color: #46464f;
-    font-size: 11px;
-    white-space: nowrap;
-  }
-
-  .code-file-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 10px 14px;
-    background: #141417;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  }
-
-  .cf-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 0 auto;
-  }
-
-  .seg-toggle.compact .seg-btn {
-    padding: 3px 8px;
-    font-size: 9.5px;
-  }
-
-  .cf-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .cf-path {
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    font-size: 11.5px;
-    color: #d4d4d8;
-  }
-
-  .cf-meta {
-    font-size: 11px;
-    color: #52525b;
-  }
-
-  .code-lines-wrap {
-    overflow-x: auto;
-    background: #101013;
-  }
-
-  .code-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    font-size: 11.5px;
-    line-height: 1.58;
-  }
-
-  .cl-num {
-    width: 44px;
-    min-width: 44px;
-    padding: 0 10px;
-    text-align: right;
-    color: #3f3f46;
-    user-select: none;
-  }
-
-  .cl-src {
-    padding: 0 14px;
-    color: #d4d4d8;
-  }
-
-  .cl-src pre {
-    margin: 0;
-    font: inherit;
-    white-space: pre;
-  }
-
-  /* Commits & Compare */
-  .commits-top,
   .gh-toolbar {
     flex: 0 0 auto;
     display: flex;
@@ -3359,7 +3010,7 @@
   .dh-actions {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 4px;
     flex-wrap: wrap;
   }
 
@@ -3428,84 +3079,6 @@
     letter-spacing: 0.04em;
     color: #52525b;
     text-shadow: none;
-  }
-
-  .wt-form-grid {
-    padding: 6px 14px 12px;
-    display: grid;
-    grid-template-columns: auto repeat(3, minmax(140px, 1fr)) auto;
-    gap: 10px;
-    align-items: center;
-  }
-
-  .wt-toggle-col {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .wt-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-    gap: 12px;
-  }
-
-  .wt-card {
-    background: #141417;
-    border: 1px solid #09090b;
-    border-radius: 11px;
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    box-shadow:
-      inset 0 1px 2px rgba(0, 0, 0, 0.4),
-      0 1px 0 rgba(255, 255, 255, 0.04);
-  }
-
-  .wt-card.active .wt-branch {
-    color: #f4f4f5;
-    text-shadow:
-      0 0 3px rgba(244, 244, 245, 0.34),
-      0 0 8px rgba(161, 161, 170, 0.16);
-  }
-
-  .wt-card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .wt-badges {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .wt-branch {
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #d4d4d8;
-  }
-
-  .wt-path {
-    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-    font-size: 10.5px;
-    color: #52525b;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .wt-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-top: 4px;
   }
 
   .tag {
@@ -3790,6 +3363,170 @@
     box-shadow:
       inset 0 1px 2px rgba(0, 0, 0, 0.4),
       0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  /* Custom confirmation modal */
+  .git-confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(6, 6, 9, 0.72);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    animation: git-confirm-fade 120ms ease;
+  }
+
+  .git-confirm-modal {
+    width: min(420px, 100%);
+    border-radius: 13px;
+    background: #18181b;
+    border: 1px solid #27272a;
+    box-shadow:
+      0 24px 58px rgba(0, 0, 0, 0.78),
+      inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    padding: 18px 20px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    animation: git-confirm-pop 140ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+
+  .git-confirm-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .git-confirm-title {
+    margin: 0;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: #e4e4e7;
+    text-shadow:
+      0 -1px 0 rgba(0, 0, 0, 0.95),
+      0 0.75px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  .git-confirm-title.danger {
+    color: #fca5a5;
+    text-shadow: 0 0 8px rgba(248, 113, 113, 0.22);
+  }
+
+  .git-confirm-copy {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: #a1a1aa;
+  }
+
+  .git-confirm-path {
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: #101013;
+    border: 1px solid #09090b;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .gcp-dir {
+    color: #71717a;
+  }
+
+  .gcp-name {
+    color: #f4f4f5;
+    font-weight: 500;
+  }
+
+  .git-confirm-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding-top: 4px;
+  }
+
+  .git-confirm-btn {
+    padding: 7px 13px;
+    border-radius: 7px;
+    border: 1px solid #27272a;
+    background: #141417;
+    color: #a1a1aa;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    cursor: pointer;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.04),
+      0 1px 2px rgba(0, 0, 0, 0.4);
+    transition: color 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+  }
+
+  .git-confirm-btn:hover:not(:disabled) {
+    color: #f4f4f5;
+    border-color: #3f3f46;
+    background: #1c1c21;
+  }
+
+  .git-confirm-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 1.5px rgba(228, 228, 231, 0.35);
+  }
+
+  .git-confirm-btn.danger {
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.3);
+    background: rgba(248, 113, 113, 0.09);
+  }
+
+  .git-confirm-btn.danger:hover:not(:disabled) {
+    color: #fecaca;
+    border-color: rgba(248, 113, 113, 0.55);
+    background: rgba(248, 113, 113, 0.16);
+    box-shadow: 0 0 12px rgba(248, 113, 113, 0.18);
+  }
+
+  .git-confirm-btn.primary {
+    color: #f4f4f5;
+    border-color: #3f3f46;
+    background: #232329;
+  }
+
+  .git-confirm-btn.primary:hover:not(:disabled) {
+    border-color: #52525b;
+    background: #2c2c34;
+    box-shadow: 0 0 10px rgba(228, 228, 231, 0.1);
+  }
+
+  .git-confirm-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  @keyframes git-confirm-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes git-confirm-pop {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   /* Sleek dark scrollbars */

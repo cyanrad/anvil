@@ -17,6 +17,19 @@ export const enqueueMessage = (
   item: QueuedMessage,
 ): QueuedMessage[] => [...queue, item];
 
+export const moveQueued = (
+  queue: QueuedMessage[],
+  id: string,
+  step: -1 | 1,
+): QueuedMessage[] => {
+  const from = queue.findIndex((item) => item.id === id);
+  const to = from + step;
+  if (from < 0 || to < 0 || to >= queue.length) return queue;
+  const next = [...queue];
+  [next[from], next[to]] = [next[to], next[from]];
+  return next;
+};
+
 export const dequeueNext = (
   queue: readonly QueuedMessage[],
 ): { next: QueuedMessage | null; rest: QueuedMessage[] } => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { clearOnEscape } from './searchInput.js';
   import {
     cycleSort,
@@ -164,6 +165,44 @@
   });
 </script>
 
+{#snippet wrapButton()}
+  <button
+    type="button"
+    class="dtv-icon-btn"
+    class:active={wrapCells}
+    aria-pressed={wrapCells}
+    aria-label="Wrap cell text"
+    title={wrapCells ? 'Single-line cells' : 'Wrap cell text'}
+    onclick={() => (wrapCells = !wrapCells)}
+  >
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 4h11M2.5 8h8.25a2.25 2.25 0 1 1 0 4.5H8.5m0 0 1.75-1.75M8.5 12.5l1.75 1.75M2.5 12h3"
+        stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </button>
+{/snippet}
+
+{#snippet copyButton()}
+  {@const copyLabel = copied ? 'Copied' : effectiveMode === 'raw' ? 'Copy raw text' : hasAnyTransform ? 'Copy visible rows' : 'Copy table'}
+  <button
+    type="button"
+    class="dtv-icon-btn"
+    class:copied
+    aria-label={copyLabel}
+    title={copied || effectiveMode === 'raw' ? copyLabel : `${copyLabel} (${format === 'csv' ? 'CSV' : 'TSV'})`}
+    onclick={() => void copyData()}
+  >
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true">
+      {#if copied}
+        <path d="M3.5 8.5L6.5 11.5L12.5 4.75" stroke-width="1.6" stroke-linejoin="round" />
+      {:else}
+        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+        <path d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5" />
+      {/if}
+    </svg>
+  </button>
+{/snippet}
+
 <div class="dtv-card" class:embedded style="--dtv-max-h: {maxHeight}">
   {#if !embedded}
     <div class="dtv-head">
@@ -202,63 +241,9 @@
         {/if}
 
         {#if effectiveMode === 'table'}
-          <button
-            type="button"
-            class="dtv-icon-btn"
-            class:active={wrapCells}
-            aria-pressed={wrapCells}
-            aria-label={wrapCells ? 'Disable text wrap' : 'Wrap cell text'}
-            title={wrapCells ? 'Single-line cells' : 'Wrap cell text'}
-            onclick={() => (wrapCells = !wrapCells)}
-          >
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M2.5 4h11M2.5 8h8.25a2.25 2.25 0 1 1 0 4.5H8.5m0 0 1.75-1.75M8.5 12.5l1.75 1.75M2.5 12h3"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+          {@render wrapButton()}
         {/if}
-
-        <button
-          type="button"
-          class="dtv-icon-btn"
-          class:copied
-          aria-label={copied ? 'Copied' : effectiveMode === 'raw' ? 'Copy raw text' : 'Copy table'}
-          title={copied
-            ? 'Copied'
-            : effectiveMode === 'raw'
-              ? 'Copy raw text'
-              : hasAnyTransform
-                ? `Copy visible rows (${format === 'csv' ? 'CSV' : 'TSV'})`
-                : `Copy table (${format === 'csv' ? 'CSV' : 'TSV'})`}
-          onclick={() => void copyData()}
-        >
-          {#if copied}
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M3.5 8.5L6.5 11.5L12.5 4.75"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          {:else}
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-              <path
-                d="M10.5 5.5V3.5C10.5 2.95 10.05 2.5 9.5 2.5H3.5C2.95 2.5 2.5 2.95 2.5 3.5V9.5C2.5 10.05 2.95 10.5 3.5 10.5H5.5"
-                stroke="currentColor"
-                stroke-width="1.35"
-                stroke-linecap="round"
-              />
-            </svg>
-          {/if}
-        </button>
+        {@render copyButton()}
       </div>
     </div>
   {/if}
@@ -319,23 +304,15 @@
       <div class="dtv-toolbar-actions">
         {#if embedded}
           <span class="dtv-stats inline" class:filtered={hasActiveFilters}>[ {rowStatsText} ]</span>
-          <button
-            type="button"
-            class="dtv-tool-btn"
-            class:active={wrapCells}
-            aria-pressed={wrapCells}
-            title={wrapCells ? 'Single-line cells' : 'Wrap cell text'}
-            onclick={() => (wrapCells = !wrapCells)}
-          >
-            WRAP
-          </button>
+          {@render wrapButton()}
         {/if}
 
         <button
           type="button"
-          class="dtv-tool-btn"
+          class="dtv-icon-btn"
           class:active={colFiltersOpen || activeColFilterCount > 0}
           aria-expanded={colFiltersOpen}
+          aria-label={`Column filters (${activeColFilterCount} active)`}
           title="Toggle per-column filters (supports text, >10, <50, =exact, !=val)"
           onclick={() => (colFiltersOpen = !colFiltersOpen)}
         >
@@ -347,28 +324,17 @@
               stroke-linejoin="round"
             />
           </svg>
-          <span>COLUMNS</span>
           {#if activeColFilterCount > 0}
             <span class="dtv-badge">{activeColFilterCount}</span>
           {/if}
         </button>
 
         {#if hasAnyTransform}
-          <button type="button" class="dtv-tool-btn reset" onclick={resetAll}>
-            RESET
-          </button>
+          <IconButton compact icon="reset" label="Reset filters and sorting" onclick={resetAll} />
         {/if}
 
         {#if embedded}
-          <button
-            type="button"
-            class="dtv-tool-btn"
-            class:copied
-            title={hasAnyTransform ? 'Copy visible rows' : 'Copy table'}
-            onclick={() => void copyData()}
-          >
-            {copied ? 'COPIED ✓' : 'COPY'}
-          </button>
+          {@render copyButton()}
         {/if}
       </div>
     </div>
@@ -444,9 +410,7 @@
                 <td class="dtv-no-match" colspan={currentSheet.headers.length + 1}>
                   <span>No matching rows</span>
                   {#if hasActiveFilters}
-                    <button type="button" class="dtv-inline-reset" onclick={resetAll}>
-                      Clear filters
-                    </button>
+                    <IconButton compact icon="reset" label="Reset filters and sorting" onclick={resetAll} />
                   {/if}
                 </td>
               </tr>
@@ -485,23 +449,15 @@
 
           {#if totalPages > 1}
             <div class="dtv-pager">
-              <button
-                type="button"
-                class="dtv-page-btn"
+              <IconButton compact icon="previous" label="Previous page"
                 disabled={safePage <= 0}
                 onclick={() => (page = Math.max(0, safePage - 1))}
-              >
-                PREV
-              </button>
+              />
               <span class="dtv-page-num">{safePage + 1} / {totalPages}</span>
-              <button
-                type="button"
-                class="dtv-page-btn"
+              <IconButton compact icon="next" label="Next page"
                 disabled={safePage >= totalPages - 1}
                 onclick={() => (page = Math.min(totalPages - 1, safePage + 1))}
-              >
-                NEXT
-              </button>
+              />
             </div>
           {/if}
         </div>
@@ -657,9 +613,10 @@
   }
 
   .dtv-icon-btn {
-    width: 24px;
+    min-width: 24px;
     height: 24px;
-    padding: 0;
+    padding: 0 4px;
+    gap: 3px;
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
@@ -822,56 +779,6 @@
     align-items: center;
     gap: 6px;
     flex: 0 0 auto;
-  }
-
-  .dtv-tool-btn {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    background: #18181c;
-    color: #8b8b96;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font: inherit;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    cursor: pointer;
-    user-select: none;
-    transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
-  }
-
-  .dtv-tool-btn svg {
-    width: 11px;
-    height: 11px;
-  }
-
-  .dtv-tool-btn:hover {
-    color: #e4e4e7;
-    border-color: rgba(255, 255, 255, 0.14);
-  }
-
-  .dtv-tool-btn.active {
-    color: #93c5fd;
-    border-color: rgba(96, 165, 250, 0.3);
-    background: rgba(96, 165, 250, 0.09);
-  }
-
-  .dtv-tool-btn.reset {
-    color: #fb923c;
-    border-color: rgba(251, 146, 60, 0.25);
-  }
-
-  .dtv-tool-btn.reset:hover {
-    color: #fdba74;
-    border-color: rgba(251, 146, 60, 0.45);
-  }
-
-  .dtv-tool-btn.copied {
-    color: #86efac;
-    border-color: rgba(74, 222, 128, 0.3);
   }
 
   .dtv-badge {
@@ -1150,22 +1057,6 @@
     border: none;
   }
 
-  .dtv-inline-reset {
-    margin-left: 8px;
-    padding: 2px 8px;
-    border-radius: 5px;
-    border: 1px solid rgba(96, 165, 250, 0.25);
-    background: rgba(96, 165, 250, 0.08);
-    color: #93c5fd;
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .dtv-inline-reset:hover {
-    background: rgba(96, 165, 250, 0.16);
-  }
-
   .dtv-footer {
     display: flex;
     align-items: center;
@@ -1192,30 +1083,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-
-  .dtv-page-btn {
-    height: 20px;
-    padding: 0 7px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: #18181c;
-    color: #a1a1aa;
-    font: inherit;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    cursor: pointer;
-  }
-
-  .dtv-page-btn:hover:not(:disabled) {
-    color: #f4f4f5;
-    border-color: rgba(255, 255, 255, 0.16);
-  }
-
-  .dtv-page-btn:disabled {
-    opacity: 0.35;
-    cursor: default;
   }
 
   .dtv-page-num {

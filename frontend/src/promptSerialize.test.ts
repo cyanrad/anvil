@@ -3,6 +3,7 @@ import {
   splitUserTicketMentions,
   type PromptNode,
 } from './promptSerialize.ts';
+import { COMPUTER_USE_TOOL } from './toolMentions.ts';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {
   const a = JSON.stringify(actual);
@@ -25,6 +26,13 @@ const chip = (title: string): PromptNode => ({
   childNodes: [el('SPAN'), el('SPAN', t(title))],
   dataset: { ticketTitle: title },
   classList: { contains: (c: string) => c === 'ticket-chip' },
+});
+const toolChip = (token = '#Computer Use'): PromptNode => ({
+  nodeType: 1,
+  nodeName: 'SPAN',
+  childNodes: [el('SPAN'), el('SPAN', t(token))],
+  dataset: { toolId: 'computer-use', toolToken: token },
+  classList: { contains: (c: string) => c === 'tool-chip' },
 });
 const root = (...kids: PromptNode[]): PromptNode => div(...kids);
 
@@ -58,6 +66,23 @@ eq(
     { kind: 'text', text: '!' },
   ],
   'split quoted ticket mentions',
+);
+
+eq(
+  serializePrompt(root(toolChip(), t(' open calculator'))),
+  '#Computer Use open calculator',
+  'tool chip inline',
+);
+eq(
+  splitUserTicketMentions('Use #Computer Use for @"Login flow" now', sampleTickets),
+  [
+    { kind: 'text', text: 'Use ' },
+    { kind: 'tool', tool: COMPUTER_USE_TOOL, raw: '#Computer Use' },
+    { kind: 'text', text: ' for ' },
+    { kind: 'ticket', ticket: sampleTickets[0], raw: '@"Login flow"' },
+    { kind: 'text', text: ' now' },
+  ],
+  'split #Computer Use and ticket mentions together',
 );
 
 console.log('promptSerialize tests passed');

@@ -11,6 +11,7 @@ import {
   shouldNavigateHomeOnCtrlH,
   shouldNavigateProjectsOnCtrlP,
   shouldNavigateTasksOnCtrlT,
+  shouldStartChatOnCtrlN,
   type ChatSession,
 } from './chatSessions.ts';
 
@@ -260,6 +261,25 @@ eq(
   eq(shouldNavigateProjectsOnCtrlP({ ...base, altKey: true }), false, 'ignored for Ctrl+Alt+P');
   eq(shouldNavigateProjectsOnCtrlP({ ...base, repeat: true }), false, 'ignored on key repeat');
   eq(shouldNavigateProjectsOnCtrlP({ ...base, key: 't' }), false, 'ignored for other keys');
+}
+
+// 9. Ctrl+N opens a fresh chat without taking over local creation shortcuts.
+{
+  const base = {
+    modalOpen: false, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'n', repeat: false,
+  };
+  for (const view of ['home', 'git', 'settings']) {
+    eq(shouldStartChatOnCtrlN(base, view), true, `Ctrl+N starts a chat from ${view}`);
+  }
+  for (const view of ['tasks', 'projects']) {
+    eq(shouldStartChatOnCtrlN(base, view), false, `Ctrl+N stays local in ${view}`);
+  }
+  eq(shouldStartChatOnCtrlN({ ...base, ctrlKey: false, metaKey: true, key: 'N' }, 'home'), true, 'Cmd+N');
+  for (const override of [
+    { ctrlKey: false }, { altKey: true }, { shiftKey: true }, { repeat: true }, { modalOpen: true }, { key: 'h' },
+  ]) {
+    eq(shouldStartChatOnCtrlN({ ...base, ...override }, 'home'), false, `ignore ${JSON.stringify(override)}`);
+  }
 }
 
 console.log('chatSessions tests passed');

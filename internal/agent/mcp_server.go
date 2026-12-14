@@ -43,14 +43,18 @@ type mcpToolDef struct {
 }
 
 type mcpCallContext struct {
-	projectID string
-	runID     string
-	chatID    string
+	projectID    string
+	runID        string
+	chatID       string
+	computerUse  bool
+	computerOnly bool
 }
 
 type mcpContentItem struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 type mcpToolResult struct {
@@ -169,10 +173,18 @@ func (r *Runner) extractMCPCallContext(req *http.Request) mcpCallContext {
 	if chatID == "" && runID != "" {
 		chatID = r.chatIDForRun(runID)
 	}
+	computerOnly := strings.TrimRight(req.URL.Path, "/") == "/mcp/computer"
+	computerFlag := strings.TrimSpace(req.Header.Get("X-Steel-Computer-Use"))
+	if computerFlag == "" {
+		computerFlag = strings.TrimSpace(req.URL.Query().Get("computerUse"))
+	}
+	computerUse := computerOnly || computerFlag == "1" || strings.EqualFold(computerFlag, "true") || (r.computer != nil && runID != "" && r.computer.IsRunActive(runID))
 	return mcpCallContext{
-		projectID: projectID,
-		runID:     runID,
-		chatID:    chatID,
+		projectID:    projectID,
+		runID:        runID,
+		chatID:       chatID,
+		computerUse:  computerUse,
+		computerOnly: computerOnly,
 	}
 }
 
@@ -221,11 +233,20 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 		}, true
 
 	case "tools/list":
+		var tools []mcpToolDef
+		if callCtx.computerOnly {
+			tools = computerUseMCPTools()
+		} else {
+			tools = steelMCPTools()
+			if callCtx.computerUse {
+				tools = append(tools, computerUseMCPTools()...)
+			}
+		}
 		return jsonRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": steelMCPTools(),
+				"tools": tools,
 			},
 		}, true
 
@@ -311,6 +332,16 @@ func steelMCPTools() []mcpToolDef {
 					"context":       map[string]any{"type": "string", "description": "Updated project context."},
 				},
 			},
+		},
+		{
+			Name:        "get_project_diagram",
+			Description: "Read the active project's high-level architecture graph, revision, and this run's changed paths and seq. Revision 0 means no diagram.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "review_project_diagram",
+			Description: "Review the latest get_project_diagram snapshot. Supply unchanged=true for implementation-only edits OR graph with the complete minimally updated architecture. Preserve existing IDs. Cannot create diagrams.",
+			InputSchema: diagramReviewSchema(),
 		},
 		{
 			Name:        "list_project_pages",
@@ -405,7 +436,7 @@ func steelMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "get_ticket",
-			Description: "Get full details for a Steel ticket (task) by ID, including any child subtasks.",
+			Description: "Get full task details and subtasks by ID. Inspect any images in imageContext using your Read tool.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"ticket_id"},
@@ -655,6 +686,10 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		rawArgs = json.RawMessage("{}")
 	}
 
+	if isComputerUseToolName(name) {
+		return r.executeComputerTool(ctx, name, rawArgs, callCtx)
+	}
+
 	if name == "ask_user" {
 		var rawMap map[string]any
 		if err := json.Unmarshal(rawArgs, &rawMap); err != nil {
@@ -819,6 +854,9 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		r.send(StreamEvent{Kind: "projects_changed"})
 		return mcpJSONResult(updated)
+
+	case "get_project_diagram", "review_project_diagram":
+		return r.diagramTool(name, rawArgs, callCtx)
 
 	case "list_project_pages":
 		var args struct {
@@ -1055,6 +1093,11 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 			return mcpErrorResult(err.Error())
 		}
 		resp := map[string]any{"ticket": ticket}
+		if len(ticket.Images) > 0 && ticket.ProjectID == callCtx.projectID {
+			if prefix, _ := buildAttachmentsPromptPrefix(r.store, callCtx.projectID, nil, ticket); prefix != "" {
+				resp["imageContext"] = prefix
+			}
+		}
 		if ticket.ParentID == nil {
 			if subtasks, err := r.store.ListSubtasks(ticket.ID); err == nil && len(subtasks) > 0 {
 				resp["subtasks"] = subtasks
@@ -1398,6 +1441,9 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		entry, err := r.store.WriteFileContext(projectID, args.FilePath, callCtx.chatID, args.Decision)
 		if err != nil {
 			return mcpErrorResult(err.Error())
+		}
+		if projectID == callCtx.projectID {
+			r.noteDiagramEdit(projectID, callCtx.runID, map[string]any{"path": args.FilePath})
 		}
 		return mcpJSONResult(entry)
 

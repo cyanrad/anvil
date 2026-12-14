@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
-// MaxChatTitleRunes caps chat titles so they always fit cleanly inside the history drawer.
-const MaxChatTitleRunes = 28
+// MaxChatTitleRunes matches the rename limit in ChatHistoryPanel.svelte.
+const MaxChatTitleRunes = 25
 
 // migrateChatsIfNeeded adds newer columns to an existing chats table in place.
 func migrateChatsIfNeeded(db *sql.DB) error {
@@ -95,6 +96,17 @@ func migrateChatMessagesIfNeeded(db *sql.DB) error {
 	}
 	if count == 0 {
 		if _, err := db.Exec(`ALTER TABLE chat_queued_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return err
+		}
+	}
+
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('chat_messages') WHERE name = 'summary'`,
+	).Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		if _, err := db.Exec(`ALTER TABLE chat_messages ADD COLUMN summary TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -220,6 +232,51 @@ func (s *Store) SetAutoChatTitle(chatID, title string) (bool, string, error) {
 	return n > 0, clean, nil
 }
 
+// Only a newer user message supersedes a turn, not its streaming assistant reply.
+// Recheck at write time to also catch rewinds and manual renames.
+const titleTurnCondition = `id = ? AND title_locked = 0 AND ? = (
+	SELECT id FROM chat_messages WHERE chat_id = chats.id AND role = 'user'
+	ORDER BY created_at DESC, rowid DESC LIMIT 1
+)`
+
+func CanTitleTurn(s *Store, chatID, messageID string) bool {
+	var eligible bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM chats WHERE `+titleTurnCondition+`)`,
+		chatID, messageID).Scan(&eligible)
+	return err == nil && eligible
+}
+
+func SetTurnTitle(s *Store, chatID, messageID, title string) bool {
+	clean := ClampChatTitle(title)
+	if clean == "" {
+		return false
+	}
+	res, err := s.db.Exec(`UPDATE chats SET title = ? WHERE `+titleTurnCondition+` AND title <> ?`,
+		clean, chatID, messageID, clean)
+	if err != nil {
+		return false
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n == 1
+}
+
+// SetMessageSummary persists a concise summary title on a specific user message for thread traversal.
+func SetMessageSummary(s *Store, chatID, messageID, summary string) bool {
+	clean := ClampChatTitle(summary)
+	if clean == "" || strings.TrimSpace(chatID) == "" || strings.TrimSpace(messageID) == "" {
+		return false
+	}
+	res, err := s.db.Exec(
+		`UPDATE chat_messages SET summary = ? WHERE id = ? AND chat_id = ? AND role = 'user' AND summary <> ?`,
+		clean, messageID, chatID, clean,
+	)
+	if err != nil {
+		return false
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n == 1
+}
+
 // DeleteChat removes a chat session and cascades its messages.
 func (s *Store) DeleteChat(chatID string) error {
 	res, err := s.db.Exec(`DELETE FROM chats WHERE id = ?`, chatID)
@@ -335,10 +392,10 @@ func (s *Store) AppendChatMessage(msg ChatMessageRecord) (ChatMessageRecord, err
 
 	_, err := s.db.Exec(
 		`INSERT INTO chat_messages (
-			id, chat_id, role, text, thinking, tools_json, parts_json, attachments_json,
+			id, chat_id, role, text, summary, thinking, tools_json, parts_json, attachments_json,
 			provider_id, model_name, effort, duration_seconds, error, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.ID, msg.ChatID, msg.Role, msg.Text, msg.Thinking, msg.ToolsJSON, msg.PartsJSON, msg.AttachmentsJSON,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.ChatID, msg.Role, msg.Text, ClampChatTitle(msg.Summary), msg.Thinking, msg.ToolsJSON, msg.PartsJSON, msg.AttachmentsJSON,
 		msg.ProviderID, msg.ModelName, msg.Effort, msg.DurationSeconds, msg.Error, msg.CreatedAt,
 	)
 	if err != nil {
@@ -433,7 +490,7 @@ func (s *Store) GetChat(chatID string) (ChatDetail, error) {
 	}
 
 	rows, err := s.db.Query(
-		`SELECT id, chat_id, role, text, thinking, tools_json, parts_json, attachments_json,
+		`SELECT id, chat_id, role, text, summary, thinking, tools_json, parts_json, attachments_json,
 		        provider_id, model_name, effort, duration_seconds, error, created_at
 		 FROM chat_messages
 		 WHERE chat_id = ?
@@ -449,7 +506,7 @@ func (s *Store) GetChat(chatID string) (ChatDetail, error) {
 	for rows.Next() {
 		var m ChatMessageRecord
 		if err := rows.Scan(
-			&m.ID, &m.ChatID, &m.Role, &m.Text, &m.Thinking, &m.ToolsJSON, &m.PartsJSON, &m.AttachmentsJSON,
+			&m.ID, &m.ChatID, &m.Role, &m.Text, &m.Summary, &m.Thinking, &m.ToolsJSON, &m.PartsJSON, &m.AttachmentsJSON,
 			&m.ProviderID, &m.ModelName, &m.Effort, &m.DurationSeconds, &m.Error, &m.CreatedAt,
 		); err != nil {
 			return ChatDetail{}, err
@@ -600,7 +657,7 @@ func (s *Store) AddChatTicket(chatID, ticketID string) error {
 func (s *Store) ListChatTickets(chatID string) ([]Ticket, error) {
 	linked, err := s.queryTickets(
 		`SELECT t.id, t.project_id, t.parent_id, t.title, t.status, t.importance, t.urgency,
-		        t.description, t.documentation, t.context, t.created_at, t.updated_at, t.closed_at
+		        t.description, t.documentation, t.context, t.created_at, t.updated_at, t.closed_at, t.images_json
 		 FROM chat_tickets ct
 		 JOIN tickets t ON t.id = ct.ticket_id
 		 WHERE ct.chat_id = ?
@@ -832,7 +889,7 @@ func ClampChatTitle(raw string) string {
 	}
 	trimmed = strings.TrimLeft(trimmed, "#*-• \t")
 	trimmed = strings.Trim(trimmed, "\"'`")
-	trimmed = strings.TrimRight(trimmed, ".!?:;")
+	trimmed = strings.TrimRight(trimmed, ".!?:;…")
 	trimmed = strings.Join(strings.Fields(trimmed), " ")
 	if trimmed == "" {
 		return ""
@@ -841,8 +898,7 @@ func ClampChatTitle(raw string) string {
 	if len(runes) <= MaxChatTitleRunes {
 		return trimmed
 	}
-	cut := strings.TrimSpace(string(runes[:MaxChatTitleRunes-1]))
-	return cut + "…"
+	return strings.TrimRight(string(runes[:MaxChatTitleRunes]), " .!?:;…")
 }
 
 func deriveChatTitle(raw string) string {
@@ -850,4 +906,234 @@ func deriveChatTitle(raw string) string {
 		return clean
 	}
 	return "Untitled chat"
+}
+
+// ListAllChats returns lightweight thread headers across all projects ordered by most recent activity.
+// Intended for the Ctrl+O thread quick switcher (title & metadata only, never message content).
+func (s *Store) ListAllChats() ([]ChatSwitchItem, error) {
+	rows, err := s.db.Query(
+		`SELECT c.id, c.project_id, p.name, c.title, c.provider_id, c.pinned, c.updated_at
+		 FROM chats c
+		 JOIN projects p ON p.id = c.project_id
+		 ORDER BY c.updated_at DESC, c.created_at DESC, c.rowid DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatSwitchItem, 0)
+	for rows.Next() {
+		var (
+			item   ChatSwitchItem
+			pinned int
+		)
+		if err := rows.Scan(
+			&item.ID, &item.ProjectID, &item.ProjectName, &item.Title,
+			&item.ProviderID, &pinned, &item.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		item.Pinned = pinned != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// SearchChatContent searches visible message content across all chat threads,
+// excluding tool calls and thinking tokens. Results are ordered most recent first.
+func (s *Store) SearchChatContent(query string, limit int) ([]ChatContentSearchHit, error) {
+	cleanQuery := normalizeSearchWhitespace(query)
+	if cleanQuery == "" {
+		return []ChatContentSearchHit{}, nil
+	}
+	if limit <= 0 {
+		limit = 60
+	} else if limit > 200 {
+		limit = 200
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if isASCII(cleanQuery) && !strings.Contains(cleanQuery, " ") {
+		likePattern := "%" + escapeSQLLike(strings.ToLower(cleanQuery)) + "%"
+		rows, err = s.db.Query(
+			`SELECT m.id, m.chat_id, m.role, m.text, m.parts_json, m.created_at,
+			        c.title, c.project_id, c.updated_at, p.name
+			 FROM chat_messages m
+			 JOIN chats c ON c.id = m.chat_id
+			 JOIN projects p ON p.id = c.project_id
+			 WHERE (m.text != '' AND LOWER(m.text) LIKE ? ESCAPE '\')
+			    OR (m.role = 'assistant' AND m.parts_json != '' AND m.parts_json != '[]' AND LOWER(m.parts_json) LIKE ? ESCAPE '\')
+			 ORDER BY m.created_at DESC, m.rowid DESC`,
+			likePattern, likePattern,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT m.id, m.chat_id, m.role, m.text, m.parts_json, m.created_at,
+			        c.title, c.project_id, c.updated_at, p.name
+			 FROM chat_messages m
+			 JOIN chats c ON c.id = m.chat_id
+			 JOIN projects p ON p.id = c.project_id
+			 WHERE m.text != '' OR (m.role = 'assistant' AND m.parts_json != '' AND m.parts_json != '[]')
+			 ORDER BY m.created_at DESC, m.rowid DESC`,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	hits := make([]ChatContentSearchHit, 0)
+	for rows.Next() {
+		var (
+			msgID, chatID, role, text, partsJSON, createdAt string
+			chatTitle, projectID, updatedAt, projectName    string
+		)
+		if err := rows.Scan(
+			&msgID, &chatID, &role, &text, &partsJSON, &createdAt,
+			&chatTitle, &projectID, &updatedAt, &projectName,
+		); err != nil {
+			return nil, err
+		}
+
+		searchable := extractSearchableMessageText(role, text, partsJSON)
+		if searchable == "" {
+			continue
+		}
+		snippet, ok := buildSearchSnippet(searchable, cleanQuery)
+		if !ok {
+			continue
+		}
+
+		hits = append(hits, ChatContentSearchHit{
+			ChatID:      chatID,
+			ChatTitle:   chatTitle,
+			ProjectID:   projectID,
+			ProjectName: projectName,
+			MessageID:   msgID,
+			Role:        role,
+			Snippet:     snippet,
+			CreatedAt:   createdAt,
+			UpdatedAt:   updatedAt,
+		})
+		if len(hits) >= limit {
+			break
+		}
+	}
+	return hits, rows.Err()
+}
+
+type searchablePart struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// extractSearchableMessageText returns only user prompts and assistant prose text parts,
+// strictly excluding thinking tokens, tool calls, checklists, and structured payloads.
+func extractSearchableMessageText(role, text, partsJSON string) string {
+	if role == "user" {
+		return text
+	}
+	if role != "assistant" {
+		return ""
+	}
+	trimmedParts := strings.TrimSpace(partsJSON)
+	if trimmedParts != "" && trimmedParts != "[]" {
+		var parts []searchablePart
+		if err := json.Unmarshal([]byte(trimmedParts), &parts); err == nil && len(parts) > 0 {
+			var chunks []string
+			for _, p := range parts {
+				if p.Kind == "text" && strings.TrimSpace(p.Text) != "" {
+					chunks = append(chunks, p.Text)
+				}
+			}
+			return strings.Join(chunks, "\n")
+		}
+	}
+	return text
+}
+
+func normalizeSearchWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > unicode.MaxASCII {
+			return false
+		}
+	}
+	return true
+}
+
+func escapeSQLLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+func buildSearchSnippet(content, cleanQuery string) (string, bool) {
+	normalized := normalizeSearchWhitespace(content)
+	if normalized == "" || cleanQuery == "" {
+		return "", false
+	}
+	lowerNorm := strings.ToLower(normalized)
+	lowerQuery := strings.ToLower(cleanQuery)
+	byteIdx := strings.Index(lowerNorm, lowerQuery)
+	if byteIdx < 0 {
+		return "", false
+	}
+
+	// Map match position to runes so slicing never splits multi-byte UTF-8 characters.
+	matchRuneStart := len([]rune(lowerNorm[:byteIdx]))
+	matchRuneLen := len([]rune(lowerQuery))
+	runes := []rune(normalized)
+	if matchRuneStart > len(runes) {
+		matchRuneStart = len(runes)
+	}
+
+	const beforeContext = 48
+	const afterContext = 112
+
+	start := matchRuneStart - beforeContext
+	if start < 0 {
+		start = 0
+	}
+	end := matchRuneStart + matchRuneLen + afterContext
+	if end > len(runes) {
+		end = len(runes)
+	}
+
+	// Snap start forward to a word boundary when truncating the leading prefix.
+	if start > 0 {
+		for i := start; i < matchRuneStart && i-start < 16; i++ {
+			if unicode.IsSpace(runes[i]) {
+				start = i + 1
+				break
+			}
+		}
+	}
+	// Snap end backward to a word boundary when truncating the trailing suffix.
+	if end < len(runes) {
+		matchEnd := matchRuneStart + matchRuneLen
+		for i := end; i > matchEnd && end-i < 16; i-- {
+			if unicode.IsSpace(runes[i-1]) {
+				end = i - 1
+				break
+			}
+		}
+	}
+
+	snippet := strings.TrimSpace(string(runes[start:end]))
+	if start > 0 {
+		snippet = "…" + snippet
+	}
+	if end < len(runes) {
+		snippet = snippet + "…"
+	}
+	return snippet, true
 }

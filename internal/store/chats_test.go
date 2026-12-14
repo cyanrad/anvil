@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+func TestChatTitleVisibleLimit(t *testing.T) {
+	const full = "123456789012345678901234🚀"
+	for _, raw := range []string{full, full + "more", full + "…", full + "..."} {
+		if got := ClampChatTitle(raw); got != full {
+			t.Errorf("ClampChatTitle(%q) = %q, want %q", raw, got, full)
+		}
+	}
+}
+
 func TestGlobalChatHistoryOrderingAndLimit(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(filepath.Join(dir, "test.db"))
@@ -504,5 +513,178 @@ func TestSetChatWorkDirResetsProviderSessions(t *testing.T) {
 	}
 	if _, found, err := st.GetChatProviderSession(chat.ID, "cursor"); err != nil || found {
 		t.Fatalf("expected provider session cleared on workDir change, found=%v err=%v", found, err)
+	}
+}
+
+func TestListAllChatsOrdering(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.db.Close()
+
+	projA, err := st.CreateProject(CreateProjectInput{Name: "Alpha", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject A: %v", err)
+	}
+	projB, err := st.CreateProject(CreateProjectInput{Name: "Beta", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject B: %v", err)
+	}
+
+	var ids []string
+	for i := 1; i <= 7; i++ {
+		pid := projA.ID
+		if i%2 == 0 {
+			pid = projB.ID
+		}
+		c, err := st.CreateChat(pid, fmt.Sprintf("Thread %d", i), "gemini", "neon", "high")
+		if err != nil {
+			t.Fatalf("CreateChat %d: %v", i, err)
+		}
+		ids = append(ids, c.ID)
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	items, err := st.ListAllChats()
+	if err != nil {
+		t.Fatalf("ListAllChats: %v", err)
+	}
+	if len(items) != 7 {
+		t.Fatalf("got %d items, want 7", len(items))
+	}
+	// Newest first.
+	if items[0].ID != ids[6] || items[6].ID != ids[0] {
+		t.Fatalf("unexpected ordering: first=%s last=%s want first=%s last=%s", items[0].ID, items[6].ID, ids[6], ids[0])
+	}
+	if items[0].ProjectName != "Alpha" || items[1].ProjectName != "Beta" {
+		t.Fatalf("unexpected project names: [0]=%q [1]=%q", items[0].ProjectName, items[1].ProjectName)
+	}
+}
+
+func TestSearchChatContentExcludesToolsAndThinking(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.db.Close()
+
+	projA, err := st.CreateProject(CreateProjectInput{Name: "Alpha", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject A: %v", err)
+	}
+	projB, err := st.CreateProject(CreateProjectInput{Name: "Beta", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject B: %v", err)
+	}
+
+	chatA, err := st.CreateChat(projA.ID, "Auth Refactor", "claude", "opus", "high")
+	if err != nil {
+		t.Fatalf("CreateChat A: %v", err)
+	}
+	chatB, err := st.CreateChat(projB.ID, "Legacy Thread", "gemini", "neon", "high")
+	if err != nil {
+		t.Fatalf("CreateChat B: %v", err)
+	}
+
+	// User prompt with searchable keyword.
+	userMsg, err := st.AppendChatMessage(ChatMessageRecord{
+		ChatID: chatA.ID,
+		Role:   "user",
+		Text:   "Please migrate the NebulaToken middleware to support OAuth.",
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage user: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	// Assistant message with thinking, tool call, and visible text parts.
+	partsJSON := `[
+		{"id":"p1","kind":"thinking","text":"SecretThinkingToken should never appear in search"},
+		{"id":"tool-0","kind":"tool","tool":{"stepIndex":0,"name":"Read","summary":"SecretToolSummary","output":"SecretToolOutput and NebulaToken in tool"}},
+		{"id":"p2","kind":"text","text":"I updated the NebulaToken validator in middleware.go."}
+	]`
+	assistantMsg, err := st.AppendChatMessage(ChatMessageRecord{
+		ChatID:    chatA.ID,
+		Role:      "assistant",
+		Text:      "I updated the NebulaToken validator in middleware.go.",
+		Thinking:  "LegacyThinkingToken must be ignored",
+		ToolsJSON: `[{"name":"Shell","output":"LegacyToolToken must be ignored"}]`,
+		PartsJSON: partsJSON,
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage assistant: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	// Assistant message that ONLY has thinking & tool parts (no text part).
+	onlyToolsJSON := `[
+		{"id":"p1","kind":"thinking","text":"OnlyThinkingMatch"},
+		{"id":"tool-0","kind":"tool","tool":{"stepIndex":0,"name":"Shell","summary":"OnlyToolMatch","output":"OnlyToolOutputMatch"}}
+	]`
+	if _, err := st.AppendChatMessage(ChatMessageRecord{
+		ChatID:    chatA.ID,
+		Role:      "assistant",
+		Text:      "",
+		PartsJSON: onlyToolsJSON,
+	}); err != nil {
+		t.Fatalf("AppendChatMessage only tools: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	// Legacy assistant message (empty parts_json) in project B.
+	legacyMsg, err := st.AppendChatMessage(ChatMessageRecord{
+		ChatID: chatB.ID,
+		Role:   "assistant",
+		Text:   "Legacy NebulaToken note in another project.",
+	})
+	if err != nil {
+		t.Fatalf("AppendChatMessage legacy: %v", err)
+	}
+
+	// Empty query returns empty list.
+	emptyHits, err := st.SearchChatContent("   ", 50)
+	if err != nil || len(emptyHits) != 0 {
+		t.Fatalf("empty query: got %d hits, err=%v", len(emptyHits), err)
+	}
+
+	// Case-insensitive match across projects, newest first.
+	hits, err := st.SearchChatContent("nebulatoken", 50)
+	if err != nil {
+		t.Fatalf("SearchChatContent nebulatoken: %v", err)
+	}
+	if len(hits) != 3 {
+		t.Fatalf("got %d hits, want 3: %+v", len(hits), hits)
+	}
+	if hits[0].MessageID != legacyMsg.ID || hits[0].ProjectName != "Beta" {
+		t.Fatalf("expected legacyMsg first, got %+v", hits[0])
+	}
+	if hits[1].MessageID != assistantMsg.ID || hits[1].Role != "assistant" {
+		t.Fatalf("expected assistantMsg second, got %+v", hits[1])
+	}
+	if hits[2].MessageID != userMsg.ID || hits[2].Role != "user" {
+		t.Fatalf("expected userMsg third, got %+v", hits[2])
+	}
+
+	// Thinking tokens and tool calls must NEVER match.
+	for _, forbidden := range []string{
+		"SecretThinkingToken",
+		"SecretToolSummary",
+		"SecretToolOutput",
+		"LegacyThinkingToken",
+		"LegacyToolToken",
+		"OnlyThinkingMatch",
+		"OnlyToolMatch",
+		"OnlyToolOutputMatch",
+	} {
+		got, err := st.SearchChatContent(forbidden, 50)
+		if err != nil {
+			t.Fatalf("SearchChatContent(%q): %v", forbidden, err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("SearchChatContent(%q) returned %d hits, want 0: %+v", forbidden, len(got), got)
+		}
 	}
 }

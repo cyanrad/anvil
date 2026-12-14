@@ -3,7 +3,19 @@
   import type { Ticket } from '../bindings/steel/internal/store/models.js';
   import { STATUS_COLUMNS } from './taskMeta.js';
   import { findMentionTrigger, mentionCandidates } from './ticketMentions.js';
-  import { CHIP_CLASS, isChipNode, serializePrompt } from './promptSerialize.js';
+  import {
+    findHashToolById,
+    findHashToolTrigger,
+    HASH_TOOL_PATTERN,
+    hashToolCandidates,
+    type HashToolOption,
+  } from './toolMentions.js';
+  import {
+    CHIP_CLASS,
+    TOOL_CHIP_CLASS,
+    isAnyChipNode,
+    serializePrompt,
+  } from './promptSerialize.js';
 
   let {
     tickets,
@@ -36,6 +48,7 @@
   let wrapEl: HTMLDivElement;
 
   interface MentionState {
+    kind: 'ticket' | 'tool';
     node: Text;
     atIndex: number;
     query: string;
@@ -46,18 +59,30 @@
   let mention = $state<MentionState | null>(null);
   let activeIndex = $state(0);
   // An Escape-dismissed trigger stays closed until the user starts a different one.
-  let dismissed: { node: Text; atIndex: number } | null = null;
+  let dismissed: { kind: 'ticket' | 'tool'; node: Text; atIndex: number } | null = null;
 
-  const candidates = $derived(mention ? mentionCandidates(tickets, mention.query) : []);
-  // Close when a multi-word query stops matching so plain prose after an '@' is not hijacked.
-  const menuOpen = $derived(mention !== null && (candidates.length > 0 || !/\s/.test(mention.query)));
+  const ticketCandidates = $derived(
+    mention?.kind === 'ticket' ? mentionCandidates(tickets, mention.query) : [],
+  );
+  const toolCandidates = $derived(
+    mention?.kind === 'tool' ? hashToolCandidates(mention.query) : [],
+  );
+  const candidateCount = $derived(
+    mention?.kind === 'tool' ? toolCandidates.length : ticketCandidates.length,
+  );
+  // Close when a multi-word query stops matching so plain prose after '@' or '#' is not hijacked.
+  const menuOpen = $derived(
+    mention !== null && (candidateCount > 0 || !/\s/.test(mention.query)),
+  );
 
   const statusMeta = (status: string) =>
     STATUS_COLUMNS.find((c) => c.value === status) ?? STATUS_COLUMNS[0];
 
+  const ANY_CHIP_SELECTOR = `.${CHIP_CLASS}, .${TOOL_CHIP_CLASS}`;
+
   // Chips are atomic, non-editable inline nodes that the user deletes like a single character.
   const isChip = (node: Node | null | undefined): node is HTMLElement =>
-    node instanceof HTMLElement && isChipNode(node);
+    node instanceof HTMLElement && isAnyChipNode(node);
 
   const chips = (): HTMLElement[] =>
     editorEl ? Array.from(editorEl.querySelectorAll<HTMLElement>(`.${CHIP_CLASS}`)) : [];
@@ -97,6 +122,24 @@
     return span;
   };
 
+  const createToolChip = (tool: HashToolOption): HTMLSpanElement => {
+    const span = document.createElement('span');
+    span.className = TOOL_CHIP_CLASS;
+    span.contentEditable = 'false';
+    span.dataset.toolId = tool.id;
+    span.dataset.toolToken = tool.token;
+    span.style.setProperty('--tool-color', tool.accentColor);
+    span.style.setProperty('--tool-glow', tool.accentGlow);
+    span.title = `${tool.token} - ${tool.description}`;
+    const dot = document.createElement('span');
+    dot.className = 'tool-chip-dot';
+    const label = document.createElement('span');
+    label.className = 'tool-chip-label';
+    label.textContent = tool.token;
+    span.append(dot, label);
+    return span;
+  };
+
   // execCommand('insertHTML') re-parses markup, so the chip is tagged with a nonce to find and paint it afterwards.
   const chipHTML = (ticket: Ticket, nonce: string): string => {
     const span = createChip(ticket);
@@ -104,10 +147,16 @@
     return span.outerHTML;
   };
 
+  const toolChipHTML = (tool: HashToolOption, nonce: string): string => {
+    const span = createToolChip(tool);
+    span.dataset.nonce = nonce;
+    return span.outerHTML;
+  };
+
   const sync = (): void => {
     text = serializePrompt(editorEl);
     // Chromium leaves placeholder <br>/<div> nodes after deleting everything; drop them so the placeholder returns.
-    if (text === '' && editorEl.hasChildNodes() && !editorEl.querySelector(`.${CHIP_CLASS}`)) {
+    if (text === '' && editorEl.hasChildNodes() && !editorEl.querySelector(ANY_CHIP_SELECTOR)) {
       editorEl.replaceChildren();
     }
     const ids = [...new Set(chips().map((c) => c.dataset.ticketId ?? '').filter(Boolean))];
@@ -128,14 +177,33 @@
       mention = null;
       return;
     }
-    const trigger = findMentionTrigger(node.data.slice(0, range.startOffset));
-    if (!trigger || (dismissed?.node === node && dismissed.atIndex === trigger.atIndex)) {
+    const before = node.data.slice(0, range.startOffset);
+    const ticketTrigger = findMentionTrigger(before);
+    const toolTrigger = findHashToolTrigger(before);
+    let kind: 'ticket' | 'tool' | null = null;
+    let trigger: { atIndex: number; query: string } | null = null;
+    if (ticketTrigger && toolTrigger) {
+      if (toolTrigger.atIndex > ticketTrigger.atIndex) {
+        kind = 'tool';
+        trigger = toolTrigger;
+      } else {
+        kind = 'ticket';
+        trigger = ticketTrigger;
+      }
+    } else if (toolTrigger) {
+      kind = 'tool';
+      trigger = toolTrigger;
+    } else if (ticketTrigger) {
+      kind = 'ticket';
+      trigger = ticketTrigger;
+    }
+    if (!trigger || !kind || (dismissed?.kind === kind && dismissed?.node === node && dismissed.atIndex === trigger.atIndex)) {
       mention = null;
       return;
     }
     dismissed = null;
 
-    // Anchor the menu to the '@' glyph, clamped inside the composer.
+    // Anchor the menu to the '@' or '#' glyph, clamped inside the composer.
     const at = document.createRange();
     at.setStart(node, trigger.atIndex);
     at.setEnd(node, trigger.atIndex + 1);
@@ -143,12 +211,12 @@
     const wrapRect = wrapEl.getBoundingClientRect();
     const menuWidth = 300;
     const left = Math.max(8, Math.min(atRect.left - wrapRect.left - 10, wrapRect.width - menuWidth - 8));
-    // Docked: float clear above the whole well. Centered: drop just below the '@' line.
+    // Docked: float clear above the whole well. Centered: drop just below the trigger line.
     const top = dropUp ? -10 : atRect.bottom - wrapRect.top + 6;
 
-    const sameTrigger = mention?.node === node && mention.atIndex === trigger.atIndex;
+    const sameTrigger = mention?.kind === kind && mention?.node === node && mention.atIndex === trigger.atIndex;
     if (!sameTrigger || mention?.query !== trigger.query) activeIndex = 0;
-    mention = { node, atIndex: trigger.atIndex, query: trigger.query, left, top };
+    mention = { kind, node, atIndex: trigger.atIndex, query: trigger.query, left, top };
   };
 
   const placeCaret = (node: Node, offset: number): void => {
@@ -165,19 +233,28 @@
     const chip = editorEl.querySelector<HTMLElement>(`[data-nonce="${nonce}"]`);
     if (!chip) return null;
     delete chip.dataset.nonce;
+    if (chip.classList.contains(TOOL_CHIP_CLASS)) {
+      const tool = findHashToolById(chip.dataset.toolId);
+      if (tool) {
+        chip.style.setProperty('--tool-color', tool.accentColor);
+        chip.style.setProperty('--tool-glow', tool.accentGlow);
+        chip.title = `${tool.token} - ${tool.description}`;
+      }
+      return chip;
+    }
     paintChip(chip, tickets.find((t) => t.id === chip.dataset.ticketId));
     return chip;
   };
 
   const nextNonce = (): string => Math.random().toString(36).slice(2, 10);
 
-  const selectCandidate = (ticket: Ticket): void => {
+  const insertMentionHTML = (html: string, nonce: string): void => {
     const current = mention;
     if (!current || !current.node.isConnected) return;
     const range = selectionRange();
     const caret = range && range.startContainer === current.node ? range.startOffset : current.node.length;
 
-    // Select "@query" and replace it through execCommand so the edit stays on the native undo stack.
+    // Select "@query" / "#query" and replace it through execCommand so the edit stays on the native undo stack.
     const sel = window.getSelection();
     if (!sel) return;
     const r = document.createRange();
@@ -188,14 +265,23 @@
 
     const following = current.node.data.charAt(caret);
     const needsSpace = following === '' || !/\s/.test(following);
-    const nonce = nextNonce();
-    document.execCommand('insertHTML', false, chipHTML(ticket, nonce) + (needsSpace ? ' ' : ''));
+    document.execCommand('insertHTML', false, html + (needsSpace ? ' ' : ''));
     const chip = decorateInserted(nonce);
     // Step over the existing whitespace so typing continues after the chip.
     const after = chip?.nextSibling;
     if (!needsSpace && after instanceof Text) placeCaret(after, 1);
     mention = null;
     sync();
+  };
+
+  const selectCandidate = (ticket: Ticket): void => {
+    const nonce = nextNonce();
+    insertMentionHTML(chipHTML(ticket, nonce), nonce);
+  };
+
+  const selectToolCandidate = (tool: HashToolOption): void => {
+    const nonce = nextNonce();
+    insertMentionHTML(toolChipHTML(tool, nonce), nonce);
   };
 
   // Returns the chip directly next to a collapsed caret, skipping empty text nodes.
@@ -205,7 +291,7 @@
     let { startContainer: node, startOffset: offset } = range;
     // Chromium can park the caret inside a chip (e.g. after Home on a line starting with one);
     // treat that as the boundary right before or after the chip.
-    const host = node instanceof Element ? node.closest(`.${CHIP_CLASS}`) : node.parentElement?.closest(`.${CHIP_CLASS}`);
+    const host = node instanceof Element ? node.closest(ANY_CHIP_SELECTOR) : node.parentElement?.closest(ANY_CHIP_SELECTOR);
     if (host && host.parentNode) {
       const index = Array.prototype.indexOf.call(host.parentNode.childNodes, host);
       node = host.parentNode;
@@ -251,7 +337,7 @@
     if (e.isComposing) return;
 
     if (menuOpen && mention) {
-      const count = candidates.length;
+      const count = candidateCount;
       if (e.key === 'ArrowDown' && count > 0) {
         e.preventDefault();
         activeIndex = (activeIndex + 1) % count;
@@ -264,13 +350,18 @@
       }
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.ctrlKey && count > 0) {
         e.preventDefault();
-        selectCandidate(candidates[Math.min(activeIndex, count - 1)]);
+        const idx = Math.min(activeIndex, count - 1);
+        if (mention.kind === 'tool') {
+          selectToolCandidate(toolCandidates[idx]);
+        } else {
+          selectCandidate(ticketCandidates[idx]);
+        }
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        dismissed = { node: mention.node, atIndex: mention.atIndex };
+        dismissed = { kind: mention.kind, node: mention.node, atIndex: mention.atIndex };
         mention = null;
         return;
       }
@@ -426,6 +517,27 @@
     sync();
   };
 
+  const appendLineWithToolChips = (container: HTMLElement, line: string): void => {
+    const pattern = new RegExp(HASH_TOOL_PATTERN.source, 'gi');
+    let last = 0;
+    let match: RegExpExecArray | null;
+    const tool = findHashToolById('computer-use');
+    while ((match = pattern.exec(line)) !== null) {
+      if (match.index > last) {
+        container.append(document.createTextNode(line.slice(last, match.index)));
+      }
+      if (tool) {
+        container.append(createToolChip(tool));
+      } else {
+        container.append(document.createTextNode(match[0]));
+      }
+      last = match.index + match[0].length;
+    }
+    if (last < line.length) {
+      container.append(document.createTextNode(line.slice(last)));
+    }
+  };
+
   /** Replace the editor content with plain text (used when popping a queued message back to edit). */
   export const setText = (plain: string): void => {
     if (!editorEl) return;
@@ -435,10 +547,11 @@
     const lines = plain.replace(/\r\n?/g, '\n').split('\n');
     lines.forEach((line, i) => {
       if (i === 0) {
-        if (line) editorEl.append(document.createTextNode(line));
+        if (line) appendLineWithToolChips(editorEl, line);
       } else {
         const div = document.createElement('div');
-        div.append(line ? document.createTextNode(line) : document.createElement('br'));
+        if (line) appendLineWithToolChips(div, line);
+        else div.append(document.createElement('br'));
         editorEl.append(div);
       }
     });
@@ -478,7 +591,7 @@
     aria-disabled={disabled}
     aria-autocomplete="list"
     aria-controls={menuOpen ? 'ticket-mention-menu' : undefined}
-    aria-activedescendant={menuOpen && candidates.length ? `ticket-mention-${activeIndex}` : undefined}
+    aria-activedescendant={menuOpen && candidateCount ? `ticket-mention-${activeIndex}` : undefined}
     spellcheck="true"
     onkeydown={handleKeydown}
     onbeforeinput={handleBeforeInput}
@@ -496,32 +609,60 @@
       class:up={dropUp}
       style="left: {mention.left}px; top: {mention.top}px"
       role="listbox"
-      aria-label="Tickets"
+      aria-label={mention.kind === 'tool' ? 'Tools' : 'Tickets'}
     >
-      <span class="menu-heading">{mention.query.trim() ? 'Tickets' : 'Recent tickets'}</span>
-      {#each candidates as ticket, i (ticket.id)}
-        {@const sm = statusMeta(ticket.status)}
-        <button
-          id="ticket-mention-{i}"
-          type="button"
-          class="menu-item"
-          class:active={i === activeIndex}
-          style="--st-color: {sm.color}; --st-glow: {sm.glow}"
-          role="option"
-          aria-selected={i === activeIndex}
-          tabindex="-1"
-          title="{ticket.title} - {sm.label}"
-          onmousedown={(e) => e.preventDefault()}
-          onmousemove={() => (activeIndex = i)}
-          onclick={() => selectCandidate(ticket)}
-        >
-          <span class="item-dot" aria-hidden="true"></span>
-          <span class="item-title">{ticket.title}</span>
-          <span class="item-status">{sm.label}</span>
-        </button>
+      {#if mention.kind === 'tool'}
+        <span class="menu-heading">Tools</span>
+        {#each toolCandidates as tool, i (tool.id)}
+          <button
+            id="ticket-mention-{i}"
+            type="button"
+            class="menu-item menu-item-tool"
+            class:active={i === activeIndex}
+            style="--st-color: {tool.accentColor}; --st-glow: {tool.accentGlow}"
+            role="option"
+            aria-selected={i === activeIndex}
+            tabindex="-1"
+            title="{tool.token} - {tool.description}"
+            onmousedown={(e) => e.preventDefault()}
+            onmousemove={() => (activeIndex = i)}
+            onclick={() => selectToolCandidate(tool)}
+          >
+            <span class="item-dot" aria-hidden="true"></span>
+            <span class="item-tool-copy">
+              <span class="item-title">{tool.token}</span>
+              <span class="item-desc">{tool.description}</span>
+            </span>
+          </button>
+        {:else}
+          <span class="menu-empty">No matching tools</span>
+        {/each}
       {:else}
-        <span class="menu-empty">{tickets.length ? 'No matching open tickets' : 'No open tickets'}</span>
-      {/each}
+        <span class="menu-heading">{mention.query.trim() ? 'Tickets' : 'Recent tickets'}</span>
+        {#each ticketCandidates as ticket, i (ticket.id)}
+          {@const sm = statusMeta(ticket.status)}
+          <button
+            id="ticket-mention-{i}"
+            type="button"
+            class="menu-item"
+            class:active={i === activeIndex}
+            style="--st-color: {sm.color}; --st-glow: {sm.glow}"
+            role="option"
+            aria-selected={i === activeIndex}
+            tabindex="-1"
+            title="{ticket.title} - {sm.label}"
+            onmousedown={(e) => e.preventDefault()}
+            onmousemove={() => (activeIndex = i)}
+            onclick={() => selectCandidate(ticket)}
+          >
+            <span class="item-dot" aria-hidden="true"></span>
+            <span class="item-title">{ticket.title}</span>
+            <span class="item-status">{sm.label}</span>
+          </button>
+        {:else}
+          <span class="menu-empty">{tickets.length ? 'No matching open tickets' : 'No open tickets'}</span>
+        {/each}
+      {/if}
     </div>
   {/if}
 </div>
@@ -620,6 +761,41 @@
   .prompt-editor :global(.ticket-chip.missing .chip-dot) {
     background: #3f3f46;
     box-shadow: none;
+  }
+
+  .prompt-editor :global(.tool-chip) {
+    display: inline-block;
+    max-width: min(260px, 100%);
+    height: 20px;
+    margin: 1.6px 0;
+    padding: 0 8px 0 7px;
+    vertical-align: top;
+    border-radius: 6px;
+    background: #1c1c20;
+    border: 1px solid rgba(0, 0, 0, 0.6);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.07),
+      inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 18px;
+    letter-spacing: -0.005em;
+    color: #e4e4e7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: default;
+  }
+
+  .prompt-editor :global(.tool-chip .tool-chip-dot) {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    vertical-align: 1px;
+    border-radius: 50%;
+    background: var(--tool-color, #60a5fa);
+    box-shadow: 0 0 5px var(--tool-glow, rgba(96, 165, 250, 0.45));
   }
 
   .prompt-editor::-webkit-scrollbar {
@@ -734,6 +910,32 @@
     flex: 0 0 auto;
     font-size: 11px;
     color: #52525b;
+  }
+
+  .menu-item-tool {
+    align-items: flex-start;
+    padding: 7px 8px;
+  }
+
+  .menu-item-tool .item-dot {
+    margin-top: 5px;
+  }
+
+  .item-tool-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .item-desc {
+    font-size: 11px;
+    font-weight: 400;
+    color: #71717a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .menu-empty {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -136,6 +137,35 @@ func (s *Store) SaveChatAttachment(projectID, filename, base64Data string) (Chat
 	}, nil
 }
 
+// A nil image list leaves existing ticket images alone on non-image edits.
+func (s *Store) ticketImagesJSON(projectID string, images []ChatAttachment) (*string, error) {
+	if images == nil {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(images))
+	for _, image := range images {
+		expectedURL := "/chat-assets/" + url.PathEscape(projectID) + "/" + url.PathEscape(image.FileName)
+		if image.ID == "" || seen[image.ID] || image.URL != expectedURL || !strings.HasPrefix(image.MimeType, "image/") {
+			return nil, fmt.Errorf("%w: invalid task image %q", ErrInvalidInput, image.Name)
+		}
+		seen[image.ID] = true
+		switch strings.ToLower(filepath.Ext(image.FileName)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp":
+		default:
+			return nil, fmt.Errorf("%w: unsupported task image %q", ErrInvalidInput, image.Name)
+		}
+		if _, err := s.ResolveChatAttachmentPath(projectID, image.FileName); err != nil {
+			return nil, fmt.Errorf("task image %q: %w", image.Name, err)
+		}
+	}
+	data, err := json.Marshal(images)
+	if err != nil {
+		return nil, err
+	}
+	text := string(data)
+	return &text, nil
+}
+
 // ResolveChatAttachmentPath validates and returns the on-disk path for a saved chat attachment.
 func (s *Store) ResolveChatAttachmentPath(projectID, filename string) (string, error) {
 	pid := strings.TrimSpace(projectID)
@@ -149,6 +179,62 @@ func (s *Store) ResolveChatAttachmentPath(projectID, filename string) (string, e
 		return "", ErrNotFound
 	}
 	return full, nil
+}
+
+// EnsureChatAttachmentsForProject ensures draft attachments carried across projects exist inside
+// targetProjectID's attachment directory so agent reads, table previews, and URLs remain valid.
+func EnsureChatAttachmentsForProject(s *Store, targetProjectID string, attachments []ChatAttachment) []ChatAttachment {
+	if s == nil || len(attachments) == 0 {
+		return attachments
+	}
+	pid := strings.TrimSpace(targetProjectID)
+	if pid == "" || filepath.Base(pid) != pid || strings.Contains(pid, "..") {
+		return attachments
+	}
+	out := make([]ChatAttachment, len(attachments))
+	for i, att := range attachments {
+		out[i] = att
+		fname := strings.TrimSpace(att.FileName)
+		if fname == "" || filepath.Base(fname) != fname || strings.Contains(fname, "..") {
+			continue
+		}
+		if _, err := s.ResolveChatAttachmentPath(pid, fname); err == nil {
+			out[i].URL = "/chat-assets/" + url.PathEscape(pid) + "/" + url.PathEscape(fname)
+			continue
+		}
+		// Extract the source project ID from /chat-assets/<srcProjectId>/<fileName> and copy into targetProjectID.
+		const prefix = "/chat-assets/"
+		if !strings.HasPrefix(att.URL, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(att.URL, prefix)
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		srcProjectID, err := url.PathUnescape(parts[0])
+		if err != nil || srcProjectID == "" || srcProjectID == pid {
+			continue
+		}
+		srcPath, err := s.ResolveChatAttachmentPath(srcProjectID, fname)
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			continue
+		}
+		dstDir := s.ChatAttachmentsDir(pid)
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			continue
+		}
+		dstPath := filepath.Join(dstDir, fname)
+		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
+			continue
+		}
+		out[i].URL = "/chat-assets/" + url.PathEscape(pid) + "/" + url.PathEscape(fname)
+	}
+	return out
 }
 
 // ReadChatAttachmentTable parses an attached CSV, TSV, or XLSX file into structured tabular sheets.

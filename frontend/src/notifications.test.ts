@@ -8,6 +8,7 @@ import {
   markPassiveNotificationsRead,
   notificationToastDurationMs,
   removeChatNotifications,
+  shouldSkipNotification,
   sortNotificationsForDisplay,
   summarizeNotificationBadge,
   type AppNotification,
@@ -179,6 +180,46 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   eq(summarizeNotificationBadge(list), { count: 1, tone: 'done' }, 'unread done notification uses done tone');
   eq(findNewNotificationIds(suppressed, list), ['d:r-done'], 'detects newly created notification id for top toast');
   eq(notificationToastDurationMs('done') < notificationToastDurationMs('approval'), true, 'actionable toasts stay visible longer than done');
+}
+
+// Only the visible thread is quiet. Resolution events must still clear older alerts.
+{
+  const chats = new Set<string>();
+  const base = { chatId: 'current', runId: 'r1' };
+  for (const kind of ['question_request', 'approval_request', 'error', 'done'] as const) {
+    const event = { ...base, kind };
+    eq(shouldSkipNotification(event, 'current', chats), true, `visible ${kind}`);
+    eq(shouldSkipNotification(event, 'other', chats), false, `background ${kind}`);
+    eq(shouldSkipNotification(event, null, chats), false, `away from Home ${kind}`);
+  }
+  for (const kind of ['question_resolved', 'approval_resolved'] as const) {
+    eq(shouldSkipNotification({ ...base, kind }, 'current', chats), false, `still process ${kind}`);
+  }
+}
+
+// A Done approval replaces the queue's completion alert, even after a quick answer.
+{
+  const chats = new Set<string>();
+  const request = {
+    chatId: 'c1', runId: 'r1', kind: 'approval_request', action: 'move',
+    approvalId: 'a1', ticketId: 't1', targetStatus: 'done',
+  } as const;
+  const done = { chatId: 'c1', runId: 'r1', kind: 'done' } as const;
+  eq(shouldSkipNotification(request, 'other', chats), false, 'show background approval');
+  const pending = applyStreamEventToNotifications([], request);
+  eq(applyStreamEventToNotifications(pending, done), pending, 'only pending approval in feed');
+  eq(shouldSkipNotification({ ...done, chatId: 'c2' }, null, chats), false, 'other thread unaffected');
+  const resolved = { ...request, kind: 'approval_resolved' } as const;
+  eq(shouldSkipNotification(resolved, 'c1', chats), false, 'process quick answer');
+  eq(shouldSkipNotification(done, null, chats), true, 'no second alert after answering');
+  eq(shouldSkipNotification({ ...done, runId: 'r2' }, null, chats), false, 'later work can notify');
+
+  eq(shouldSkipNotification(request, 'c1', chats), true, 'visible approval stays inline');
+  eq(shouldSkipNotification({ ...done, runId: 'queued' }, 'other', chats), true, 'switch away before queue drains');
+  shouldSkipNotification(request, null, chats);
+  eq(shouldSkipNotification({ ...done, kind: 'error' }, null, chats), false, 'real failure still notifies');
+  shouldSkipNotification({ ...request, targetStatus: 'cancelled' }, null, chats);
+  eq(shouldSkipNotification(done, null, chats), false, 'cancel request does not mute completion');
 }
 
 console.log('notifications tests passed');

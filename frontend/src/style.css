@@ -35,6 +35,37 @@ select {
   flex-direction: column;
 }
 
+/* Intercept the click that exits quick scroll before it reaches a control. */
+.quick-scroll {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  cursor: all-scroll;
+  user-select: none;
+}
+
+.quick-scroll::before {
+  content: '✥';
+  position: absolute;
+  left: var(--origin-x);
+  top: var(--origin-y);
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #141417;
+  border: 1px solid #52525b;
+  box-shadow: inset 0 1px 3px #09090b, 0 3px 10px #0008;
+  color: #e4e4e7;
+  font: 16px/1 'Segoe UI Symbol', sans-serif;
+  text-shadow: 0 0 6px #e4e4e75c;
+}
+
+.quick-scroll[data-axes='x']::before { content: '↔'; }
+.quick-scroll[data-axes='y']::before { content: '↕'; }
+
 /* Shared dark carved-metal syntax palette for highlight.js code & diff views. */
 .hljs-code .hljs-comment,
 .hljs-code .hljs-quote {
@@ -44,6 +75,8 @@ select {
 
 .hljs-code .hljs-keyword,
 .hljs-code .hljs-selector-tag,
+.hljs-code .hljs-selector-pseudo,
+.hljs-code .hljs-template-tag,
 .hljs-code .hljs-meta .hljs-keyword,
 .hljs-code .hljs-doctag {
   color: #c084fc;
@@ -67,11 +100,14 @@ select {
 
 .hljs-code .hljs-title,
 .hljs-code .hljs-title.function_,
+.hljs-code .hljs-selector-class,
+.hljs-code .hljs-link,
 .hljs-code .hljs-section {
   color: #60a5fa;
 }
 
 .hljs-code .hljs-type,
+.hljs-code .hljs-selector-id,
 .hljs-code .hljs-title.class_,
 .hljs-code .hljs-built_in,
 .hljs-code .hljs-class .hljs-title {
@@ -79,6 +115,8 @@ select {
 }
 
 .hljs-code .hljs-attr,
+.hljs-code .hljs-selector-attr,
+.hljs-code .hljs-subst,
 .hljs-code .hljs-property,
 .hljs-code .hljs-variable,
 .hljs-code .hljs-template-variable,
@@ -95,6 +133,9 @@ select {
 .hljs-code .hljs-meta {
   color: #a78bfa;
 }
+
+.hljs-code .hljs-emphasis { font-style: italic; }
+.hljs-code .hljs-strong { font-weight: 700; }
 
 .hljs-code .hljs-punctuation,
 .hljs-code .hljs-operator {

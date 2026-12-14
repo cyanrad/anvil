@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 	importance    TEXT NOT NULL CHECK (importance IN ('valuable', 'important', 'crucial')),
 	urgency       TEXT NOT NULL CHECK (urgency IN ('later', 'this_week', 'today', 'asap')),
 	description   TEXT NOT NULL DEFAULT '',
+	images_json   TEXT NOT NULL DEFAULT '[]',
 	documentation TEXT NOT NULL DEFAULT '',
 	context       TEXT NOT NULL DEFAULT '',
 	created_at    TEXT NOT NULL,
@@ -97,6 +99,14 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, created_at);
 
+CREATE TABLE IF NOT EXISTS claude_message_points (
+	message_id   TEXT PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,
+	session_id   TEXT NOT NULL,
+	message_uuid TEXT NOT NULL,
+	work_dir     TEXT NOT NULL,
+	copied       INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
 	key        TEXT PRIMARY KEY,
 	value_json TEXT NOT NULL,
@@ -163,6 +173,21 @@ CREATE TABLE IF NOT EXISTS project_pages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_pages_project ON project_pages(project_id, is_index DESC, title COLLATE NOCASE ASC);
+
+CREATE TABLE IF NOT EXISTS project_diagrams (
+	project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+	revision   INTEGER NOT NULL,
+	graph      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS diagram_changes (
+	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id TEXT NOT NULL REFERENCES project_diagrams(project_id) ON DELETE CASCADE,
+	run_id     TEXT NOT NULL,
+	work_dir   TEXT NOT NULL,
+	path       TEXT NOT NULL COLLATE NOCASE,
+	UNIQUE(project_id, run_id, path)
+);
 
 CREATE TABLE IF NOT EXISTS project_page_revisions (
 	id             TEXT PRIMARY KEY,
@@ -298,7 +323,7 @@ func migrateProjectsIfNeeded(db *sql.DB) error {
 	return nil
 }
 
-// migrateTicketsIfNeeded upgrades older tickets tables (v1 without importance/cancelled/asap, and v2 without closed_at).
+// migrateTicketsIfNeeded upgrades legacy constraints and adds closed_at and images_json.
 func migrateTicketsIfNeeded(db *sql.DB) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tickets'`).Scan(&ddl)
@@ -306,6 +331,11 @@ func migrateTicketsIfNeeded(db *sql.DB) error {
 		return err
 	}
 	if strings.Contains(ddl, "importance") && strings.Contains(ddl, "'cancelled'") && strings.Contains(ddl, "'asap'") {
+		if !strings.Contains(ddl, "images_json") {
+			if _, err := db.Exec(`ALTER TABLE tickets ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+				return err
+			}
+		}
 		if !strings.Contains(ddl, "closed_at") {
 			if _, err := db.Exec(`ALTER TABLE tickets ADD COLUMN closed_at TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
@@ -481,13 +511,39 @@ func (s *Store) UpdateProject(id string, in UpdateProjectInput) (Project, error)
 		return Project{}, fmt.Errorf("%w: invalid project status %q", ErrInvalidInput, status)
 	}
 
+	in.Folder, in.Status = folder, status
+	return s.writeProjectUpdate(id, name, &in)
+}
+
+// RenameProject changes only the display name, even if the folder is offline.
+func (s *Store) RenameProject(id, name string) (Project, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Project{}, fmt.Errorf("%w: project name is required", ErrInvalidInput)
+	}
+	return s.writeProjectUpdate(id, name, nil)
+}
+
+// A nil details argument leaves other fields untouched, including concurrent edits.
+func (s *Store) writeProjectUpdate(id, name string, details *UpdateProjectInput) (Project, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Project{}, err
+	}
+	defer tx.Rollback()
+
 	now := nowUTC()
-	res, err := s.db.Exec(
-		`UPDATE projects
-		 SET name = ?, folder = ?, status = ?, description = ?, documentation = ?, context = ?, updated_at = ?
-		 WHERE id = ?`,
-		name, folder, status, in.Description, in.Documentation, in.Context, now, id,
-	)
+	var res sql.Result
+	if details == nil {
+		res, err = tx.Exec(`UPDATE projects SET name = ?, updated_at = ? WHERE id = ?`, name, now, id)
+	} else {
+		res, err = tx.Exec(
+			`UPDATE projects
+			 SET name = ?, folder = ?, status = ?, description = ?, documentation = ?, context = ?, updated_at = ?
+			 WHERE id = ?`,
+			name, details.Folder, details.Status, details.Description, details.Documentation, details.Context, now, id,
+		)
+	}
 	if err != nil {
 		return Project{}, mapConstraintError(err)
 	}
@@ -496,7 +552,7 @@ func (s *Store) UpdateProject(id string, in UpdateProjectInput) (Project, error)
 	}
 	// Keep the project's default index page title/slug aligned if the project was renamed.
 	if targetSlug := SlugifyPageTitle(name); targetSlug != "" {
-		_, _ = s.db.Exec(
+		_, err = tx.Exec(
 			`UPDATE project_pages
 			 SET title = ?, slug = ?, updated_at = ?
 			 WHERE project_id = ? AND is_index = 1
@@ -506,6 +562,12 @@ func (s *Store) UpdateProject(id string, in UpdateProjectInput) (Project, error)
 			   )`,
 			name, targetSlug, now, id, targetSlug,
 		)
+		if err != nil {
+			return Project{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Project{}, err
 	}
 	return s.GetProject(id)
 }
@@ -557,6 +619,10 @@ func (s *Store) CreateTicket(in CreateTicketInput) (Ticket, error) {
 		}
 	}
 
+	images, err := s.ticketImagesJSON(in.ProjectID, in.Images)
+	if err != nil {
+		return Ticket{}, err
+	}
 	now := nowUTC()
 	closedAt := ""
 	if isClosedStatus(in.Status) {
@@ -571,6 +637,7 @@ func (s *Store) CreateTicket(in CreateTicketInput) (Ticket, error) {
 		Importance:    in.Importance,
 		Urgency:       in.Urgency,
 		Description:   in.Description,
+		Images:        in.Images,
 		Documentation: in.Documentation,
 		Context:       in.Context,
 		CreatedAt:     now,
@@ -578,11 +645,11 @@ func (s *Store) CreateTicket(in CreateTicketInput) (Ticket, error) {
 		ClosedAt:      closedAt,
 	}
 
-	_, err := s.db.Exec(
-		`INSERT INTO tickets (id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = s.db.Exec(
+		`INSERT INTO tickets (id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at, images_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '[]'))`,
 		t.ID, t.ProjectID, t.ParentID, t.Title, t.Status, t.Importance, t.Urgency,
-		t.Description, t.Documentation, t.Context, t.CreatedAt, t.UpdatedAt, t.ClosedAt,
+		t.Description, t.Documentation, t.Context, t.CreatedAt, t.UpdatedAt, t.ClosedAt, images,
 	)
 	if err != nil {
 		return Ticket{}, err
@@ -592,7 +659,7 @@ func (s *Store) CreateTicket(in CreateTicketInput) (Ticket, error) {
 
 func (s *Store) GetTicket(id string) (Ticket, error) {
 	row := s.db.QueryRow(
-		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at
+		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at, images_json
 		 FROM tickets WHERE id = ?`,
 		id,
 	)
@@ -609,7 +676,7 @@ func (s *Store) ListProjectTickets(projectID string) ([]Ticket, error) {
 		return nil, err
 	}
 	return s.queryTickets(
-		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at
+		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at, images_json
 		 FROM tickets WHERE project_id = ? AND parent_id IS NULL ORDER BY created_at ASC, id ASC`,
 		projectID,
 	)
@@ -621,7 +688,7 @@ func (s *Store) ListSubtasks(ticketID string) ([]Ticket, error) {
 		return nil, err
 	}
 	return s.queryTickets(
-		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at
+		`SELECT id, project_id, parent_id, title, status, importance, urgency, description, documentation, context, created_at, updated_at, closed_at, images_json
 		 FROM tickets WHERE parent_id = ? ORDER BY created_at ASC, id ASC`,
 		ticketID,
 	)
@@ -654,6 +721,10 @@ func (s *Store) UpdateTicket(id string, in UpdateTicketInput) (Ticket, error) {
 		}
 	}
 
+	images, err := s.ticketImagesJSON(existing.ProjectID, in.Images)
+	if err != nil {
+		return Ticket{}, err
+	}
 	now := nowUTC()
 	closedAt := ""
 	if isClosedStatus(in.Status) {
@@ -665,9 +736,10 @@ func (s *Store) UpdateTicket(id string, in UpdateTicketInput) (Ticket, error) {
 	}
 	res, err := s.db.Exec(
 		`UPDATE tickets
-		 SET parent_id = ?, title = ?, status = ?, importance = ?, urgency = ?, description = ?, documentation = ?, context = ?, updated_at = ?, closed_at = ?
+		 SET parent_id = ?, title = ?, status = ?, importance = ?, urgency = ?, description = ?, documentation = ?, context = ?, updated_at = ?, closed_at = ?,
+		     images_json = COALESCE(?, images_json)
 		 WHERE id = ?`,
-		parentID, title, in.Status, in.Importance, in.Urgency, in.Description, in.Documentation, in.Context, now, closedAt, id,
+		parentID, title, in.Status, in.Importance, in.Urgency, in.Description, in.Documentation, in.Context, now, closedAt, images, id,
 	)
 	if err != nil {
 		return Ticket{}, err
@@ -926,12 +998,16 @@ func isClosedStatus(status TicketStatus) bool {
 func scanTicket(sc scanner) (Ticket, error) {
 	var t Ticket
 	var parentID sql.NullString
+	var images string
 	err := sc.Scan(
 		&t.ID, &t.ProjectID, &parentID, &t.Title, &t.Status, &t.Importance, &t.Urgency,
-		&t.Description, &t.Documentation, &t.Context, &t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
+		&t.Description, &t.Documentation, &t.Context, &t.CreatedAt, &t.UpdatedAt, &t.ClosedAt, &images,
 	)
 	if err != nil {
 		return Ticket{}, err
+	}
+	if err := json.Unmarshal([]byte(images), &t.Images); err != nil {
+		return Ticket{}, fmt.Errorf("decode task images: %w", err)
 	}
 	if parentID.Valid {
 		v := parentID.String

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { untrack } from 'svelte';
   import {
     GetProjectPageRevision,
@@ -425,7 +426,7 @@
                     disabled={restoring}
                     onclick={() => void handleRestore()}
                   >
-                    {restoring ? 'RESTORING…' : 'CONFIRM'}
+                    {restoring ? 'RESTORING…' : selectedDetail.action === 'deleted' ? 'CONFIRM UNDELETE' : 'CONFIRM RESTORE'}
                   </button>
                   <button
                     type="button"
@@ -436,15 +437,12 @@
                     CANCEL
                   </button>
                 {:else}
-                  <button
-                    type="button"
-                    class="restore-btn"
+                  <IconButton
+                    icon="reset"
                     disabled={restoring}
-                    title={selectedDetail.action === 'deleted' ? 'Recreate this deleted page' : 'Restore page to this revision'}
+                    label={selectedDetail.action === 'deleted' ? 'Recreate this deleted page' : 'Restore page to this revision'}
                     onclick={() => void handleRestore()}
-                  >
-                    {selectedDetail.action === 'deleted' ? 'UNDELETE' : 'RESTORE'}
-                  </button>
+                  />
                 {/if}
               </div>
             </header>

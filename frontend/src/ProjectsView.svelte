@@ -2,6 +2,7 @@
   import {
     DeleteProject,
     OpenProjectFolder,
+    RenameProject,
     UpdateProject,
   } from '../bindings/steel/internal/store/store.js';
   import { ProjectStatus, type Project } from '../bindings/steel/internal/store/models.js';
@@ -13,7 +14,7 @@
     selectedProjectId,
     picking = false,
     onOpenProject,
-    onOpenProjectChat,
+    onOpenProjectTasks,
     onAddProject,
     onProjectUpdated,
     onProjectDeleted,
@@ -22,7 +23,7 @@
     selectedProjectId: string | null;
     picking?: boolean;
     onOpenProject: (project: Project) => void;
-    onOpenProjectChat: (project: Project) => void;
+    onOpenProjectTasks: (project: Project) => void;
     onAddProject: (status?: ProjectStatus) => void;
     onProjectUpdated: (project: Project) => void;
     onProjectDeleted: (projectId: string) => void;
@@ -34,6 +35,11 @@
   let dropColumn = $state<ProjectStatus | null>(null);
   let error = $state('');
   let optimisticStatuses = $state<Record<string, ProjectStatus>>({});
+  let renameTarget = $state<Project | null>(null);
+  let renameDraft = $state('');
+  let renameError = $state('');
+  let renaming = $state(false);
+  const canRename = $derived(!renaming && !!renameDraft.trim() && renameDraft.trim() !== renameTarget?.name);
   let pendingDelete = $state<Project | null>(null);
   let deleting = $state(false);
   let deleteBackdropPointerDown = false;
@@ -56,6 +62,7 @@
     filteredProjects.filter((p) => effectiveStatus(p) === status);
 
   const handleKeydown = (e: KeyboardEvent): void => {
+    if (renameTarget) return;
     if (e.key === 'Escape' && pendingDelete && !deleting) {
       e.preventDefault();
       pendingDelete = null;
@@ -82,6 +89,36 @@
       await OpenProjectFolder(project.id);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  const startRename = (project: Project): void => {
+    if (optimisticStatuses[project.id]) return;
+    error = '';
+    renameError = '';
+    renameDraft = project.name;
+    renameTarget = project;
+  };
+
+  const showRename = (dialog: HTMLDialogElement): void => {
+    dialog.showModal();
+    dialog.querySelector('input')?.select();
+  };
+
+  const saveRename = async (event: SubmitEvent): Promise<void> => {
+    event.preventDefault();
+    if (!renameTarget || !canRename) return;
+    const form = event.currentTarget as HTMLFormElement;
+    renaming = true;
+    renameError = '';
+    try {
+      const updated = await RenameProject(renameTarget.id, renameDraft.trim());
+      onProjectUpdated(updated);
+      form.closest('dialog')?.close();
+    } catch (err) {
+      renameError = err instanceof Error ? err.message : String(err);
+    } finally {
+      renaming = false;
     }
   };
 
@@ -190,15 +227,6 @@
           </button>
         {/if}
       </div>
-
-      <button
-        type="button"
-        class="etched-btn"
-        disabled={picking}
-        onclick={() => onAddProject(ProjectStatus.ProjectStatusIndefinite)}
-      >
-        + NEW PROJECT
-      </button>
     </div>
   </div>
 
@@ -231,6 +259,7 @@
             <button
               type="button"
               class="col-add"
+              title={`Add project to ${col.label}`}
               aria-label={`Add project to ${col.label}`}
               disabled={picking}
               onclick={() => onAddProject(col.value)}
@@ -254,6 +283,12 @@
               ondragend={handleDragEnd}
               onclick={() => onOpenProject(project)}
               onkeydown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'F2') {
+                  e.preventDefault();
+                  startRename(project);
+                  return;
+                }
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   onOpenProject(project);
@@ -281,16 +316,37 @@
                   <button
                     type="button"
                     class="card-action-btn"
-                    aria-label={`Open chat for ${project.name}`}
-                    title="Open in chat"
+                    aria-label={`Open tasks for ${project.name}`}
+                    title="Open tasks"
                     onclick={(e) => {
                       e.stopPropagation();
-                      onOpenProjectChat(project);
+                      onOpenProjectTasks(project);
                     }}
                   >
                     <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <line x1="2.5" y1="9.5" x2="9.5" y2="2.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-                      <path d="M4.5 2.5H9.5V7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                      <path
+                        d="M1 3.25 2.25 4.5 4.5 2M6.5 3.25H11M1 8.25 2.25 9.5 4.5 7M6.5 8.25H11"
+                        stroke="currentColor"
+                        stroke-width="1.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="card-action-btn"
+                    aria-label={`Rename ${project.name}`}
+                    title="Rename project (F2)"
+                    disabled={!!optimisticStatuses[project.id]}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      startRename(project);
+                    }}
+                  >
+                    <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                      <path d="M1.75 10.25 2.5 7.5 8.3 1.7 10.3 3.7 4.5 9.5Z M7 3 9 5"
+                        stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
                     </svg>
                   </button>
                   <button
@@ -330,6 +386,35 @@
     {/each}
   </div>
 </main>
+
+{#if renameTarget}
+  <dialog
+    class="confirm-modal rename-modal"
+    aria-labelledby="rename-project-title"
+    closedby={renaming ? 'none' : 'any'}
+    use:showRename
+    onclose={() => (renameTarget = null)}
+  >
+    <header class="confirm-head">
+      <h2 id="rename-project-title" class="confirm-title">RENAME PROJECT</h2>
+    </header>
+    <form class="confirm-body" onsubmit={saveRename}>
+      <input class="title-input" aria-label="Project name" bind:value={renameDraft}
+        required autocomplete="off" spellcheck="false" readonly={renaming} />
+      <p class="confirm-path" title={renameTarget.folder}>{renameTarget.folder}</p>
+      {#if renameError}
+        <span class="error-inline" role="alert">{renameError}</span>
+      {/if}
+      <div class="confirm-actions">
+        <button type="button" class="etched-btn" disabled={renaming}
+          onclick={(e) => e.currentTarget.closest('dialog')?.close()}>CANCEL</button>
+        <button type="submit" class="etched-btn" disabled={!canRename}>
+          {renaming ? 'SAVING…' : 'RENAME'}
+        </button>
+      </div>
+    </form>
+  </dialog>
+{/if}
 
 {#if pendingDelete}
   <div
@@ -658,12 +743,11 @@
 
   .card-head {
     width: 100%;
-    display: flow-root;
   }
 
   .card-actions {
     float: right;
-    margin: -1px -4px 0 6px;
+    margin: 0 -5px 0 6px;
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -684,7 +768,7 @@
     border: none;
     border-radius: 5px;
     background: transparent;
-    color: #52525b;
+    color: #92929c;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -716,8 +800,25 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
+  }
+
+  .confirm-backdrop, .rename-modal::backdrop {
     background: rgba(9, 9, 11, 0.72);
     backdrop-filter: blur(4px);
+  }
+
+  .rename-modal {
+    padding: 0;
+  }
+
+  .rename-modal .confirm-title {
+    color: #e4e4e7;
+  }
+
+  .rename-modal .title-input {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
   }
 
   .confirm-modal {
@@ -805,7 +906,7 @@
     display: block;
     font-size: 13.5px;
     font-weight: 500;
-    line-height: 1.35;
+    line-height: 20px;
     color: #f4f4f5;
     letter-spacing: -0.01em;
     overflow-wrap: anywhere;

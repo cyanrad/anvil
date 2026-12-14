@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import IconButton from './IconButton.svelte';
+  import { untrack } from 'svelte';
   import type {
     EffortLevel,
     ProviderExtensions,
@@ -7,7 +8,7 @@
   } from '../bindings/steel/internal/agent/models.js';
   import { GetProviderExtensions } from '../bindings/steel/internal/agent/runner.js';
   import type { ModelConfig } from '../bindings/steel/internal/store/models.js';
-  import { SaveModelConfig } from '../bindings/steel/internal/store/store.js';
+  import { GetGlobalContext, SaveGlobalContext, SaveModelConfig } from '../bindings/steel/internal/store/store.js';
   import AgentSelector from './AgentSelector.svelte';
   import { providerMeta } from './agentMeta.js';
   import {
@@ -21,38 +22,44 @@
   import { clearOnEscape } from './searchInput.js';
 
   let {
+    active,
     providers,
     config,
     onSaved,
   }: {
+    active: boolean;
     providers: ProviderOption[];
     config: ModelConfig;
     onSaved: (next: ModelConfig) => void;
   } = $props();
 
+  const tabs = ['Models', 'MCPs & Skills', 'Context'] as const;
+  let tab = $state<(typeof tabs)[number]>('Models');
   let saving = $state(false);
   let saveError = $state('');
-  let activeProviderId = $state('gemini');
+  let activeProviderId = $state('');
   let searchQuery = $state('');
   let statusFilter = $state<ExtensionFilter>('all');
 
-  let extensionsByProvider = $state<Record<string, ProviderExtensions>>({});
+  let extensionsByProvider = $state<Partial<Record<string, ProviderExtensions>>>({});
   let loadingProviders = $state<Record<string, boolean>>({});
-  const inFlight = new Set<string>();
 
   const overall = $derived(resolveOverallDefault(providers, config));
-
-  const providerTabs = $derived.by(() => {
-    if (providers.length > 0) return providers;
-    return [
-      { id: 'gemini', name: 'Gemini', models: [] },
-      { id: 'claude', name: 'Claude', models: [] },
-      { id: 'cursor', name: 'Cursor', models: [] },
-    ] as ProviderOption[];
+  const titleEnabled = $derived(!config.disableTitleGeneration);
+  const titleModel = $derived.by(() => {
+    const { titleProviderId, titleModelId, titleEffort } = config;
+    const provider = providers.find((p) => p.id === titleProviderId);
+    if (!provider || !titleModelId || !provider.models?.some((m) => m.id === titleModelId)) return overall;
+    return resolveOverallDefault(providers, {
+      ...config,
+      defaultProviderId: provider.id,
+      defaultModelId: titleModelId,
+      defaultEffort: titleEffort ?? '',
+    });
   });
 
   const activeProvider = $derived(
-    providerTabs.find((p) => p.id === activeProviderId) ?? providerTabs[0] ?? null,
+    providers.find((p) => p.id === (activeProviderId || overall?.providerId)) ?? providers[0],
   );
   const activeExt = $derived(
     activeProvider ? extensionsByProvider[activeProvider.id] ?? null : null,
@@ -60,56 +67,83 @@
   const activeLoading = $derived(
     activeProvider ? Boolean(loadingProviders[activeProvider.id]) : false,
   );
-  const anyLoading = $derived(Object.values(loadingProviders).some(Boolean));
-
   const activeSummary = $derived(summarizeProviderExtensions(activeExt));
   const visibleMCPs = $derived(filterMCPs(activeExt?.mcps, searchQuery, statusFilter));
   const visibleSkills = $derived(filterSkills(activeExt?.skills, searchQuery, statusFilter));
 
-  const fetchProvider = async (providerId: string, forceRefresh: boolean): Promise<void> => {
-    if (!forceRefresh && inFlight.has(providerId)) return;
-    inFlight.add(providerId);
-    loadingProviders = { ...loadingProviders, [providerId]: true };
+  const fetchProvider = async (providerId: string, forceRefresh = false): Promise<void> => {
+    if (loadingProviders[providerId] || (!forceRefresh && extensionsByProvider[providerId])) return;
+    loadingProviders[providerId] = true;
     try {
-      const res = await GetProviderExtensions(providerId, forceRefresh);
-      if (res) {
-        extensionsByProvider = { ...extensionsByProvider, [providerId]: res };
-      }
+      extensionsByProvider[providerId] = await GetProviderExtensions(providerId, forceRefresh);
     } catch (err) {
-      extensionsByProvider = {
-        ...extensionsByProvider,
-        [providerId]: {
-          providerId,
-          mcps: [],
-          skills: [],
-          fetchedAt: '',
-          error: err instanceof Error ? err.message : String(err),
-        },
+      extensionsByProvider[providerId] = {
+        providerId, mcps: [], skills: [], fetchedAt: '',
+        ...extensionsByProvider[providerId],
+        error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      inFlight.delete(providerId);
-      loadingProviders = { ...loadingProviders, [providerId]: false };
+      loadingProviders[providerId] = false;
     }
   };
 
-  const refreshAll = (forceRefresh: boolean): void => {
-    const ids = untrack(() => providerTabs.map((p) => p.id));
-    for (const id of ids) {
-      void fetchProvider(id, forceRefresh);
+  // Only the startup provider list triggers discovery, never view or tab changes.
+  $effect(() => {
+    for (const { id } of providers) {
+      untrack(() => void fetchProvider(id));
     }
-  };
-
-  onMount(() => {
-    const initialDefault = untrack(() => overall?.providerId || providerTabs[0]?.id || 'gemini');
-    activeProviderId = initialDefault;
-    refreshAll(false);
   });
 
-  const persist = async (next: ModelConfig): Promise<void> => {
+  let contextBase = $state<string | null>(null);
+  let draft = $state('');
+  let contextPending = $state<'load' | 'save' | null>(null);
+  let contextError = $state('');
+  const dirty = $derived(contextBase !== null && draft !== contextBase);
+  // Match the prompt budget in buildGlobalAgentsPrefix, not the file size.
+  const overBudget = $derived(new TextEncoder().encode(
+    draft.replace(/<!--[\s\S]*?(?:-->|$)/g, '').trim(),
+  ).length > 6000);
+
+  const loadContext = async (): Promise<void> => {
+    contextPending = 'load';
+    contextError = '';
+    try {
+      contextBase = await GetGlobalContext();
+      draft = contextBase;
+    } catch (err) {
+      contextError = err instanceof Error ? err.message : String(err);
+    } finally {
+      contextPending = null;
+    }
+  };
+
+  $effect(() => {
+    if (!active || tab !== 'Context') return;
+    untrack(() => {
+      if (!dirty && !contextPending) void loadContext();
+    });
+  });
+
+  const saveContext = async (): Promise<void> => {
+    if (!dirty || contextPending || contextBase === null) return;
+    const content = draft;
+    contextPending = 'save';
+    contextError = '';
+    try {
+      await SaveGlobalContext(contextBase, content);
+      contextBase = content;
+    } catch (err) {
+      contextError = err instanceof Error ? err.message : String(err);
+    } finally {
+      contextPending = null;
+    }
+  };
+
+  const persist = async (changes: Partial<ModelConfig>): Promise<void> => {
     saving = true;
     saveError = '';
     try {
-      const saved = await SaveModelConfig(next);
+      const saved = await SaveModelConfig({ ...config, ...changes });
       onSaved(saved);
     } catch (err) {
       saveError = err instanceof Error ? err.message : String(err);
@@ -123,8 +157,6 @@
       defaultProviderId: next.providerId,
       defaultModelId: next.modelId,
       defaultEffort: next.effort,
-      providerDefaults: { ...(config.providerDefaults ?? {}) },
-      providerEfforts: { ...(config.providerEfforts ?? {}) },
     });
   };
 
@@ -148,52 +180,38 @@
   };
 </script>
 
-<main class="settings-view">
-  <header class="page-header">
-    <div class="header-left">
+{#if active}
+  <main class="settings-view">
+    <header class="page-header">
       <span class="header-prefix" aria-hidden="true">SETTINGS //</span>
-      {#if saving}
+      <nav aria-label="Settings">
+        {#each tabs as name}
+          <button type="button" class="settings-tab" aria-current={tab === name ? 'page' : undefined}
+            onclick={() => (tab = name)}>{name}</button>
+        {/each}
+      </nav>
+      {#if tab === 'Models' && saving}
         <span class="status-note">SAVING…</span>
       {/if}
-      {#if saveError}
+      {#if tab === 'Models' && saveError}
         <span class="error-inline" role="alert">{saveError}</span>
       {/if}
-    </div>
+    </header>
 
-    <div class="header-right">
-      <button
-        type="button"
-        class="refresh-btn"
-        class:spinning={anyLoading}
-        disabled={anyLoading}
-        title="Re-check MCP health and skills across all providers"
-        onclick={() => refreshAll(true)}
-      >
-        <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
-          <path
-            d="M11.5 7a4.5 4.5 0 1 1-1.32-3.18L11.5 5.1"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M11.5 2.5v2.6H8.9"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-        <span>{anyLoading ? 'CHECKING' : 'REFRESH ALL'}</span>
-      </button>
-    </div>
-  </header>
+    {#if tab === 'Models'}
+      {@render models()}
+    {:else if tab === 'MCPs & Skills'}
+      {@render extensions()}
+    {:else}
+      {@render contextEditor()}
+    {/if}
+  </main>
+{/if}
 
-  <!-- Default model selection band -->
-  <section class="models-band" class:saving aria-label="Default model configuration">
+{#snippet models()}
+  <section class="models-band" class:saving inert={saving} aria-label="Default model configuration">
     {#if overall}
-      <div class="model-group primary-default">
+      <div class="model-group">
         <span class="group-label">DEFAULT MODEL</span>
         <div class="selector-slot">
           <AgentSelector
@@ -210,9 +228,50 @@
       </div>
     {/if}
 
-    <div class="band-divider" aria-hidden="true"></div>
+    {#if titleModel}
+      <div class="model-group">
+        <div class="title-controls">
+          <label class="group-label title-toggle">
+            <input
+              type="checkbox"
+              checked={titleEnabled}
+              onchange={(e) => {
+                const enabled = e.currentTarget.checked;
+                e.currentTarget.checked = titleEnabled;
+                void persist({ disableTitleGeneration: !enabled });
+              }}
+            />
+            GENERATE CHAT TITLES
+          </label>
+          {#if config.titleProviderId && titleEnabled}
+            <IconButton
+              compact
+              icon="reset"
+              label="Use the default chat model for titles"
+              onclick={() => void persist({ titleProviderId: '', titleModelId: '', titleEffort: '' })}
+            />
+          {/if}
+        </div>
+        <div class="selector-slot" inert={!titleEnabled} role="group" aria-label="Title generation model">
+          <AgentSelector
+            inline
+            dropDown
+            {providers}
+            providerId={titleModel.providerId}
+            modelId={titleModel.modelId}
+            effort={titleModel.effort}
+            modelConfig={config}
+            onChange={(next) => void persist({
+              titleProviderId: next.providerId,
+              titleModelId: next.modelId,
+              titleEffort: next.effort,
+            })}
+          />
+        </div>
+      </div>
+    {/if}
 
-    <div class="model-group provider-defaults">
+    <div class="model-group">
       <span class="group-label">PROVIDER DEFAULTS</span>
       <div class="provider-default-list">
         {#each providers as p (p.id)}
@@ -235,38 +294,42 @@
       </div>
     </div>
   </section>
+{/snippet}
 
-  <!-- Providers MCPs & Skills section -->
+{#snippet extensions()}
   <section class="extensions-section" aria-label="Provider MCP servers and skills">
     <div class="extensions-toolbar">
-      <div class="provider-tabs" role="tablist" aria-label="Providers">
-        {#each providerTabs as p (p.id)}
+      <div class="provider-tabs" role="group" aria-label="Providers">
+        {#each providers as p (p.id)}
           {@const pm = providerMeta(p.id, p.name)}
           {@const pExt = extensionsByProvider[p.id]}
           {@const pSum = summarizeProviderExtensions(pExt)}
           {@const pLoading = Boolean(loadingProviders[p.id])}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeProvider?.id === p.id}
+          <div
             class="provider-tab"
             class:active={activeProvider?.id === p.id}
             style="--accent: {pm.color}; --glow: {pm.glow}"
-            onclick={() => (activeProviderId = p.id)}
           >
-            <span class="tab-dot" class:pulsing={pLoading}></span>
-            <span class="tab-name">{pm.label}</span>
-            {#if pExt}
-              <span class="tab-counts">
-                {pSum.mcps.total}M · {pSum.skills.total}S
-              </span>
-              {#if pSum.totalErrors > 0}
-                <span class="tab-err-badge" title="{pSum.totalErrors} erroring">{pSum.totalErrors}</span>
+            <button type="button" class="provider-select" aria-pressed={activeProvider?.id === p.id}
+              onclick={() => (activeProviderId = p.id)}>
+              <span class="tab-dot"></span>
+              {pm.label}
+              {#if pExt}
+                <span class="tab-counts">{pSum.mcps.total}M · {pSum.skills.total}S</span>
+                {#if pSum.totalErrors > 0 || pExt.error}
+                  <span class="tab-err-badge">{pSum.totalErrors || '!'}</span>
+                {/if}
               {/if}
-            {:else if pLoading}
-              <span class="tab-counts">…</span>
-            {/if}
-          </button>
+            </button>
+            <button type="button" class="refresh-btn" disabled={pLoading}
+              title="Refresh {pm.label}" aria-label="Refresh {pm.label} MCPs and skills"
+              onclick={() => void fetchProvider(p.id, true)}>
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.35"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11.5 7a4.5 4.5 0 1 1-1.32-3.18L11.5 5.1M11.5 2.5v2.6H8.9" />
+              </svg>
+            </button>
+          </div>
         {/each}
       </div>
 
@@ -333,27 +396,14 @@
               <span class="panel-err-chip">{activeSummary.mcps.error} ERR</span>
             {/if}
           </div>
-          {#if activeProvider}
-            <button
-              type="button"
-              class="panel-refresh"
-              disabled={activeLoading}
-              title="Re-check {activeProvider.name}"
-              onclick={() => void fetchProvider(activeProvider.id, true)}
-            >
-              {activeLoading ? 'CHECKING…' : 'RECHECK'}
-            </button>
-          {/if}
         </div>
 
         <div class="panel-body">
           {#if activeLoading && !activeExt}
-            <div class="empty-state">Checking MCP servers…</div>
+            <div class="empty-state">Checking…</div>
           {:else if visibleMCPs.length === 0}
             <div class="empty-state">
-              {activeSummary.mcps.total === 0
-                ? 'No MCP servers configured for this provider.'
-                : 'No MCP servers match the current filter.'}
+              {activeSummary.mcps.total === 0 ? 'No MCP servers' : 'No matches'}
             </div>
           {:else}
             {#each visibleMCPs as mcp (mcp.name + ':' + (mcp.source ?? ''))}
@@ -405,19 +455,14 @@
               <span class="panel-err-chip">{activeSummary.skills.error} ERR</span>
             {/if}
           </div>
-          {#if activeExt?.fetchedAt}
-            <span class="panel-meta">LOCAL</span>
-          {/if}
         </div>
 
         <div class="panel-body">
           {#if activeLoading && !activeExt}
-            <div class="empty-state">Scanning skills…</div>
+            <div class="empty-state">Checking…</div>
           {:else if visibleSkills.length === 0}
             <div class="empty-state">
-              {activeSummary.skills.total === 0
-                ? 'No skills discovered for this provider.'
-                : 'No skills match the current filter.'}
+              {activeSummary.skills.total === 0 ? 'No skills' : 'No matches'}
             </div>
           {:else}
             {#each visibleSkills as skill (skill.name + ':' + (skill.source ?? ''))}
@@ -457,7 +502,38 @@
       </div>
     </div>
   </section>
-</main>
+{/snippet}
+
+{#snippet contextEditor()}
+  <section class="panel context-panel" aria-label="Global context">
+    <div class="panel-head">
+      <div class="panel-head-left">
+        <label class="panel-title" for="global-context">AGENTS.md</label>
+        {#if dirty}<span class="status-note">UNSAVED</span>{/if}
+        {#if overBudget}
+          <span class="panel-err-chip" title="Longer prompts are trimmed in the middle">PROMPT LIMIT: 6,000 BYTES</span>
+        {/if}
+      </div>
+      <div class="toolbar-controls">
+        {#if contextError}
+          <span class="error-inline" role="alert">{contextError}</span>
+          <IconButton icon="refresh" label="Reload from disk and discard edits" onclick={loadContext} />
+        {/if}
+        <IconButton icon="save" disabled={!dirty || contextPending !== null} busy={contextPending === 'save'}
+          label={contextPending === 'save' ? 'Saving context…' : 'Save context (Ctrl+S)'} onclick={saveContext} />
+      </div>
+    </div>
+    <textarea id="global-context" bind:value={draft} spellcheck="false"
+      disabled={contextBase === null || contextPending === 'load'}
+      onkeydown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+          event.preventDefault();
+          void saveContext();
+        }
+      }}
+    ></textarea>
+  </section>
+{/snippet}
 
 <style>
   .settings-view {
@@ -467,7 +543,7 @@
     flex-direction: column;
     gap: 14px;
     padding: 8px 18px 16px;
-    overflow: hidden;
+    overflow: auto;
   }
 
   /* Header */
@@ -475,16 +551,37 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 18px;
     min-height: 30px;
   }
 
-  .header-left,
-  .header-right {
+  .page-header nav {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    gap: 18px;
+  }
+
+  .settings-tab {
+    padding: 6px 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    color: #85858f;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    text-shadow: 0 -1px 0 #09090b;
+    transition: color 140ms ease, text-shadow 140ms ease;
+  }
+
+  .settings-tab:hover {
+    color: #d4d4d8;
+  }
+
+  .settings-tab[aria-current] {
+    color: #f4f4f5;
+    text-shadow: 0 0 3px #f4f4f561, 0 0 8px #a1a1aa33;
   }
 
   .header-prefix {
@@ -508,31 +605,25 @@
   }
 
   .refresh-btn {
+    width: 29px;
     height: 28px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: 1px solid #27272a;
-    background: #141417;
-    color: #a1a1aa;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-left: 1px solid #ffffff0d;
+    border-radius: 0 8px 8px 0;
+    background: transparent;
+    color: #85858f;
     cursor: pointer;
-    box-shadow:
-      inset 0 1px 3px rgba(0, 0, 0, 0.45),
-      0 1px 0 rgba(255, 255, 255, 0.05);
-    transition: color 140ms ease, border-color 140ms ease;
+    transition: color 140ms ease, background 140ms ease;
   }
 
   .refresh-btn svg {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
 
-  .refresh-btn.spinning svg {
+  .refresh-btn:disabled svg {
     animation: spin 900ms linear infinite;
   }
 
@@ -543,31 +634,24 @@
   }
 
   .refresh-btn:hover:not(:disabled) {
-    color: #f4f4f5;
-    border-color: #3f3f46;
+    color: var(--accent);
+    background: #ffffff08;
   }
 
   .refresh-btn:disabled {
-    opacity: 0.6;
+    color: var(--accent);
     cursor: default;
   }
 
-  /* Default models band */
   .models-band {
     flex: 0 0 auto;
-    position: relative;
-    z-index: 20;
-    padding: 12px 16px;
+    padding: 0 18px;
     border-radius: 14px;
     background: #141417;
     border: 1px solid #09090b;
     box-shadow:
       inset 0 2px 5px rgba(0, 0, 0, 0.55),
       0 1px 0 rgba(255, 255, 255, 0.08);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px 20px;
     transition: opacity 140ms ease;
   }
 
@@ -575,41 +659,81 @@
     opacity: 0.85;
   }
 
-  .model-group {
+  .title-controls, .title-toggle {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .title-toggle {
+    cursor: pointer;
+  }
+
+  .title-toggle input {
+    margin: 0;
+    accent-color: #86efac;
+    cursor: pointer;
+  }
+
+  .selector-slot[inert] {
+    opacity: 0.4;
+  }
+
+  .model-group {
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    align-items: baseline;
+    padding: 16px 0;
+    gap: 10px;
+  }
+
+  .model-group + .model-group {
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  @media (max-width: 620px) {
+    .model-group {
+      grid-template-columns: 1fr;
+    }
   }
 
   .group-label {
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.12em;
-    color: #52525b;
+    color: #a1a1aa;
     user-select: none;
-  }
-
-  .band-divider {
-    width: 1px;
-    align-self: stretch;
-    background: rgba(255, 255, 255, 0.06);
-  }
-
-  .provider-defaults {
-    flex: 1 1 auto;
-    min-width: 240px;
   }
 
   .provider-default-list {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 18px;
+    flex-direction: column;
+    gap: 12px;
   }
 
   .selector-slot {
     display: inline-flex;
     align-items: center;
+  }
+
+  .context-panel {
+    flex: 1;
+  }
+
+  .context-panel textarea {
+    flex: 1;
+    min-height: 0;
+    padding: 16px;
+    border: none;
+    background: transparent;
+    color: #e4e4e7;
+    resize: none;
+    font: 13px/1.65 Consolas, monospace;
+    caret-color: #86efac;
+    outline-offset: -2px;
+    scrollbar-width: thin;
+    scrollbar-color: #3f3f46 transparent;
   }
 
   /* Extensions section */
@@ -632,13 +756,13 @@
 
   .provider-tabs {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
 
   .provider-tab {
     height: 30px;
-    padding: 0 11px;
     border-radius: 9px;
     border: 1px solid transparent;
     background: #141417;
@@ -646,13 +770,24 @@
     font-size: 11.5px;
     font-weight: 600;
     display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
     box-shadow:
       inset 0 1px 3px rgba(0, 0, 0, 0.45),
       0 1px 0 rgba(255, 255, 255, 0.05);
     transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+  }
+
+  .provider-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px 0 0 8px;
+    color: inherit;
+    font: inherit;
+    text-shadow: inherit;
+    background: transparent;
+    cursor: pointer;
   }
 
   .provider-tab:hover {
@@ -681,20 +816,11 @@
     box-shadow: 0 0 7px var(--glow);
   }
 
-  .tab-dot.pulsing {
-    animation: pulse 1.1s ease-in-out infinite;
-  }
-
-  @keyframes pulse {
-    0%, 100% { opacity: 0.3; }
-    50% { opacity: 1; }
-  }
-
   .tab-counts {
     font-size: 10px;
     font-weight: 500;
     letter-spacing: 0.04em;
-    color: #52525b;
+    color: #85858f;
     font-variant-numeric: tabular-nums;
     text-shadow: none;
   }
@@ -722,6 +848,7 @@
 
   .toolbar-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
@@ -919,34 +1046,6 @@
     font-size: 9px;
     font-weight: 700;
     letter-spacing: 0.06em;
-  }
-
-  .panel-meta {
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    color: #52525b;
-  }
-
-  .panel-refresh {
-    border: none;
-    background: transparent;
-    color: #71717a;
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    cursor: pointer;
-    padding: 2px 4px;
-    transition: color 130ms ease;
-  }
-
-  .panel-refresh:hover:not(:disabled) {
-    color: #e4e4e7;
-  }
-
-  .panel-refresh:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 
   .panel-body {

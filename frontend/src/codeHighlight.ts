@@ -1,5 +1,5 @@
-import hljs from 'highlight.js';
 import { detectHighlightLang } from './gitMeta.ts';
+import { highlightSource } from './componentHighlight.ts';
 
 export interface DiffLineLike {
   kind: string;
@@ -57,11 +57,10 @@ export const splitHighlightedHtmlLines = (html: string): string[] => {
  * Highlights a full source text block for a file path and returns balanced per-line HTML strings.
  */
 export const highlightCodeLines = (content: string, filePath: string): string[] => {
-  const lang = detectHighlightLang(filePath);
-  if (lang && content.length <= MAX_HIGHLIGHT_CHARS && hljs.getLanguage(lang)) {
+  const lang = detectHighlightLang(filePath, content);
+  if (lang && content.length <= MAX_HIGHLIGHT_CHARS) {
     try {
-      const html = hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
-      return splitHighlightedHtmlLines(html);
+      return splitHighlightedHtmlLines(highlightSource(content, lang, filePath));
     } catch {
       // Fall back to escaped plain text.
     }
@@ -279,6 +278,7 @@ export const wrapHtmlRanges = (
 export const highlightHunkLines = (
   lines: readonly DiffLineLike[],
   filePath: string,
+  oldPath = filePath,
 ): string[] => {
   if (lines.length === 0) return [];
 
@@ -304,7 +304,7 @@ export const highlightHunkLines = (
   }
 
   const oldHighlighted =
-    oldRaw.length > 0 ? highlightCodeLines(oldRaw.join('\n'), filePath) : [];
+    oldRaw.length > 0 ? highlightCodeLines(oldRaw.join('\n'), oldPath) : [];
   const newHighlighted =
     newRaw.length > 0 ? highlightCodeLines(newRaw.join('\n'), filePath) : [];
 

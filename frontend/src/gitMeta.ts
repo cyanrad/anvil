@@ -1,3 +1,4 @@
+import hljs from 'highlight.js';
 import type { BranchInfo, PullRequestSummary, WorkflowRun } from '../bindings/steel/internal/git/models.js';
 
 export interface BadgeMeta {
@@ -173,80 +174,111 @@ export const formatBytes = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
-const EXT_LANG_MAP: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-  js: 'javascript',
-  jsx: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  svelte: 'xml',
-  vue: 'xml',
-  html: 'xml',
-  htm: 'xml',
-  xml: 'xml',
-  svg: 'xml',
-  css: 'css',
-  scss: 'scss',
-  less: 'less',
-  go: 'go',
-  rs: 'rust',
-  py: 'python',
-  pyi: 'python',
-  json: 'json',
-  jsonc: 'json',
-  yaml: 'yaml',
-  yml: 'yaml',
-  toml: 'ini',
-  ini: 'ini',
-  cfg: 'ini',
-  conf: 'ini',
-  env: 'bash',
-  md: 'markdown',
-  mdx: 'markdown',
-  sh: 'bash',
-  bash: 'bash',
-  zsh: 'bash',
-  ps1: 'powershell',
-  psm1: 'powershell',
-  bat: 'dos',
-  cmd: 'dos',
-  sql: 'sql',
-  dockerfile: 'dockerfile',
-  c: 'c',
-  h: 'c',
-  cpp: 'cpp',
-  cc: 'cpp',
-  cxx: 'cpp',
-  hpp: 'cpp',
-  cs: 'csharp',
-  java: 'java',
-  kt: 'kotlin',
-  kts: 'kotlin',
-  swift: 'swift',
-  rb: 'ruby',
-  php: 'php',
-  lua: 'lua',
-  r: 'r',
-  scala: 'scala',
-  dart: 'dart',
-  graphql: 'graphql',
-  gql: 'graphql',
-  proto: 'protobuf',
-  diff: 'diff',
-  patch: 'diff',
+export interface ParsedStashSummary {
+  summary: string;
+  branch: string;
+  index: string;
+}
+
+export const parseStashSummary = (message: string, ref = ''): ParsedStashSummary => {
+  const raw = (message ?? '').trim();
+  const idxMatch = /\{(\d+)\}/.exec(ref);
+  const index = idxMatch ? `@${idxMatch[1]}` : ref;
+
+  const wipMatch = /^WIP on ([^:]+):\s*(?:[0-9a-f]{6,12}\s+)?(.*)$/i.exec(raw);
+  if (wipMatch) {
+    return {
+      branch: wipMatch[1].trim(),
+      summary: wipMatch[2].trim() || raw,
+      index,
+    };
+  }
+  const onMatch = /^On ([^:]+):\s*(.*)$/i.exec(raw);
+  if (onMatch) {
+    return {
+      branch: onMatch[1].trim(),
+      summary: onMatch[2].trim() || raw,
+      index,
+    };
+  }
+  return {
+    branch: '',
+    summary: raw || ref || 'Stashed changes',
+    index,
+  };
 };
 
-export const detectHighlightLang = (filePath: string): string => {
+// Index the bundled grammars once. Never run highlightAuto over a repository.
+const extensions = new Map<string, string>();
+for (const lang of hljs.listLanguages()) {
+  extensions.set(lang, lang);
+  for (const alias of hljs.getLanguage(lang)?.aliases ?? []) extensions.set(alias, lang);
+}
+
+// File extensions which are not grammar aliases, or need disambiguation.
+const extraExtensions: Record<string, string> = {
+  svelte: 'svelte', vue: 'vue', astro: 'astro', ejs: 'ejs', razor: 'razor cshtml',
+  handlebars: 'mustache', blade: 'blade.php',
+  django: 'jinja jinja2 j2 njk nunjucks djhtml', twig: 'liquid',
+  'php-template': 'phtml', php: 'php3 php4 php5 phps phpt',
+  xml: 'htm xaml axaml axml xslt dtd wsdl csproj fsproj vbproj props targets resx nuspec config storyboard xib pom manifest',
+  javascript: 'es es6 jsm', scss: 'sass pcss postcss wxss',
+  markdown: 'mdx mdown mkdn qmd rmd svx', json: 'jsonl ndjson geojson ipynb webmanifest har map gltf code-workspace',
+  yaml: 'yml.in eyaml', ini: 'cfg conf editorconfig gitconfig gitmodules npmrc pylintrc',
+  bash: 'env bashrc zshrc bash_profile zprofile profile ksh fish command',
+  powershell: 'psm1 psd1', makefile: 'mkinc', dockerfile: 'containerfile',
+  python: 'pyi pyw pyx pxd pxi bzl star', ruby: 'rake ru rbw builder jbuilder podspec',
+  perl: 't plx', lua: 'luau', r: 'rprofile', julia: 'jl',
+  clojure: 'cljs cljc bb', haskell: 'lhs', erlang: 'hrl', ocaml: 'ml mli', fsharp: 'fsx fsi',
+  csharp: 'csx cake', cpp: 'ipp tpp inl ixx cppm cu cuh', objectivec: 'm mm',
+  groovy: 'gvy gy gsh', scala: 'sc sbt',
+  glsl: 'vert frag geom comp tesc tese glslinc', x86asm: 'asm s inc', vhdl: 'vhd',
+  verilog: 'vh', fortran: 'f for f77 f03 f08', lisp: 'el lsp cl', scheme: 'ss rkt',
+  sql: 'ddl dml mysql sqlite hive hql cql', pgsql: 'psql plpgsql', graphql: 'graphqls gqls',
+  protobuf: 'protodevel', http: 'rest', latex: 'sty cls', wasm: 'wat wast',
+  autoit: 'au3', vim: 'vimrc', nsis: 'nsi nsh',
+  freedesktop: 'service socket timer target mount path', apache: 'htaccess',
+  hcl: 'tf tfvars hcl', prisma: 'prisma',
+};
+for (const [lang, suffixes] of Object.entries(extraExtensions)) {
+  for (const suffix of suffixes.split(' ')) extensions.set(suffix, lang);
+}
+
+const filenames = new Map(Object.entries({
+  makefile: 'makefile', gnumakefile: 'makefile', justfile: 'makefile',
+  'cmakelists.txt': 'cmake', 'nginx.conf': 'nginx', 'httpd.conf': 'apache',
+  gemfile: 'ruby', rakefile: 'ruby', podfile: 'ruby', fastfile: 'ruby', vagrantfile: 'ruby',
+  jenkinsfile: 'groovy', build: 'python', workspace: 'python', 'wscript': 'python',
+  'cargo.lock': 'ini', pipfile: 'ini', 'poetry.lock': 'ini', 'uv.lock': 'ini',
+  'yarn.lock': 'yaml', '.clang-format': 'yaml', '.clang-tidy': 'yaml',
+  '.babelrc': 'json', '.prettierrc': 'json', '.eslintrc': 'json', '.swcrc': 'json',
+  '.gitignore': 'properties', '.dockerignore': 'properties', '.gitattributes': 'properties',
+  '.npmignore': 'properties', '.envrc': 'bash', '.zshenv': 'bash', '.bash_aliases': 'bash',
+}));
+
+export const detectHighlightLang = (filePath: string, content = ''): string => {
   const base = (filePath.split(/[\\/]/).pop() ?? '').toLowerCase();
-  if (base === 'dockerfile' || base.startsWith('dockerfile.')) return 'dockerfile';
-  if (base === 'makefile' || base === 'gnumakefile') return 'makefile';
+  if (/^(?:dockerfile|containerfile)(?:\.|$)/.test(base)) return 'dockerfile';
+  if (/^\.env(?:\.|$)/.test(base)) return 'bash';
+  if (/\.svelte\.[cm]?[jt]s$/.test(base)) return 'svelte-script';
+  const exact = filenames.get(base);
+  if (exact) return exact;
   const dot = base.lastIndexOf('.');
-  if (dot < 0) return '';
-  const ext = base.slice(dot + 1);
-  return EXT_LANG_MAP[ext] ?? '';
+  if (dot >= 0) {
+    const ext = base.slice(dot + 1);
+    const compound = base.slice(base.lastIndexOf('.', dot - 1) + 1);
+    const lang = extensions.get(compound) ?? extensions.get(ext);
+    if (lang) return lang;
+  }
+  if (content.startsWith('#!')) {
+    const interpreter = content.slice(0, 256).split('\n', 1)[0]
+      .match(/\b(bash|sh|zsh|fish|ksh|dash|python|node|deno|bun|ruby|perl|lua|pwsh|php|awk)(?:\d+(?:\.\d+)*)?\b/)?.[1];
+    if (interpreter === 'node' || interpreter === 'bun') return 'javascript';
+    if (interpreter === 'deno') return 'typescript';
+    if (interpreter === 'dash') return 'bash';
+    if (interpreter) return extensions.get(interpreter) ?? '';
+  }
+  return '';
 };
 
 export const diffStatBlocks = (
@@ -270,3 +302,124 @@ export const diffStatBlocks = (
   while (blocks.length < slots) blocks.push('neutral');
   return blocks;
 };
+
+export interface ChangeTreeFolder<T extends { path: string }> {
+  kind: 'folder';
+  key: string;
+  label: string;
+  children: ChangeTreeNode<T>[];
+  filePaths: string[];
+}
+
+export interface ChangeTreeFile<T extends { path: string }> {
+  kind: 'file';
+  key: string;
+  name: string;
+  file: T;
+}
+
+export type ChangeTreeNode<T extends { path: string }> =
+  | ChangeTreeFolder<T>
+  | ChangeTreeFile<T>;
+
+const compareNames = (a: string, b: string): number =>
+  a.localeCompare(b, undefined, { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0);
+
+export const buildChangeTree = <T extends { path: string }>(
+  files: readonly T[],
+): ChangeTreeNode<T>[] => {
+  interface DraftDir {
+    name: string;
+    key: string;
+    dirs: Map<string, DraftDir>;
+    files: ChangeTreeFile<T>[];
+  }
+
+  const root: DraftDir = { name: '', key: '', dirs: new Map(), files: [] };
+
+  for (const file of files) {
+    const parts = file.path.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (parts.length <= 1) {
+      root.files.push({
+        kind: 'file',
+        key: file.path,
+        name: parts[0] ?? file.path,
+        file,
+      });
+      continue;
+    }
+
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      let next = cur.dirs.get(seg);
+      if (!next) {
+        next = {
+          name: seg,
+          key: cur.key ? `${cur.key}/${seg}` : seg,
+          dirs: new Map(),
+          files: [],
+        };
+        cur.dirs.set(seg, next);
+      }
+      cur = next;
+    }
+
+    cur.files.push({
+      kind: 'file',
+      key: file.path,
+      name: parts[parts.length - 1],
+      file,
+    });
+  }
+
+  const finalize = (dir: DraftDir): ChangeTreeNode<T>[] => {
+    const folders: ChangeTreeFolder<T>[] = [];
+    for (const childDir of dir.dirs.values()) {
+      let children = finalize(childDir);
+      let label = childDir.name;
+      let key = childDir.key;
+      // Compact single-child directory chains (e.g. frontend -> src => frontend/src).
+      while (children.length === 1 && children[0].kind === 'folder') {
+        const only = children[0];
+        label = `${label}/${only.label}`;
+        key = only.key;
+        children = only.children;
+      }
+      const filePaths: string[] = [];
+      for (const node of children) {
+        if (node.kind === 'file') filePaths.push(node.file.path);
+        else filePaths.push(...node.filePaths);
+      }
+      folders.push({
+        kind: 'folder',
+        key,
+        label,
+        children,
+        filePaths,
+      });
+    }
+
+    folders.sort((a, b) => compareNames(a.label, b.label));
+    const sortedFiles = [...dir.files].sort((a, b) => compareNames(a.name, b.name));
+    return [...folders, ...sortedFiles];
+  };
+
+  return finalize(root);
+};
+
+export const clampRailWidth = (
+  width: number,
+  containerWidth?: number,
+  min = 180,
+  max = 640,
+  minMain = 260,
+): number => {
+  const effectiveMax =
+    containerWidth !== undefined && Number.isFinite(containerWidth) && containerWidth > 0
+      ? Math.max(min, Math.min(max, containerWidth - minMain))
+      : max;
+  const rounded = Number.isFinite(width) ? Math.round(width) : min;
+  return Math.max(min, Math.min(effectiveMax, rounded));
+};
+

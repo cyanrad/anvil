@@ -1,12 +1,15 @@
 import type { BranchInfo } from '../bindings/steel/internal/git/models.js';
 import {
+  buildChangeTree,
   checksStateMeta,
+  clampRailWidth,
   detectHighlightLang,
   diffStatBlocks,
   fileStatusMeta,
   filterBranches,
   formatBytes,
   isSamePath,
+  parseStashSummary,
   prStateMeta,
   sanitizeBranchInput,
   selectRecentBranches,
@@ -176,9 +179,82 @@ eq(workflowRunMeta({ status: 'completed', conclusion: 'success' }).short, 'PASS'
 // path & formatting helpers
 eq(isSamePath('C:\\Repo\\Worktree\\', 'c:/repo/worktree'), true, 'Windows case/slash path equality');
 eq(detectHighlightLang('internal/git/viewer.go'), 'go', 'detect go language');
-eq(detectHighlightLang('frontend/src/GitView.svelte'), 'xml', 'detect svelte language');
+for (const [path, language] of Object.entries({
+  'frontend/src/GitView.svelte': 'svelte', 'store.svelte.ts': 'svelte-script',
+  'web\\App.VUE': 'vue', 'page.astro': 'astro', 'Button.tsx': 'typescript', 'App.jsx': 'javascript',
+  'welcome.blade.php': 'blade', 'view.cshtml': 'razor', 'layout.njk': 'django', 'index.html.erb': 'erb',
+  'test.exs': 'elixir', 'app.fsx': 'fsharp', 'app.dart': 'dart', 'view.mm': 'objectivec',
+  'main.ml': 'ocaml', 'test.jl': 'julia', 'test.cljc': 'clojure', 'main.rs': 'rust',
+  'app.csproj': 'xml', 'schema.prisma': 'prisma', 'config.tf': 'hcl', 'api.graphqls': 'graphql',
+  'Containerfile.prod': 'dockerfile', 'Dockerfile': 'dockerfile', 'CMakeLists.txt': 'cmake',
+  '.env.production.local': 'bash', '.github/workflows/test.yml': 'yaml', 'Cargo.lock': 'ini',
+  'Gemfile': 'ruby', 'nginx.conf': 'nginx', 'script.psm1': 'powershell', 'file.toml': 'ini',
+  'foo.constructor': '', 'unknown': '', 'file.unknownext': '',
+})) eq(detectHighlightLang(path), language, `language for ${path}`);
+eq(detectHighlightLang('bin/tool', '#!/usr/bin/env python3.12\nprint(123)'), 'python', 'versioned shebang');
+eq(detectHighlightLang('bin/tool', '#!/usr/bin/node'), 'javascript', 'node shebang');
+eq(detectHighlightLang('bin/tool.py', '#!/bin/bash'), 'python', 'known extension wins over shebang');
 eq(formatBytes(2048), '2.0 KB', 'format KB');
+eq(
+  parseStashSummary('On master: WIP fact_listing_image', 'stash@{0}'),
+  { branch: 'master', summary: 'WIP fact_listing_image', index: '@0' },
+  'parse On <branch>: <msg> stash summary',
+);
+eq(
+  parseStashSummary('WIP on feat/ui: 1a2b3c4 refactor header', 'stash@{2}'),
+  { branch: 'feat/ui', summary: 'refactor header', index: '@2' },
+  'parse WIP on <branch>: <sha> <msg> stash summary',
+);
 eq(diffStatBlocks(10, 0, 5), ['add', 'add', 'add', 'add', 'add'], 'all add stat blocks');
 eq(diffStatBlocks(1, 99, 5), ['add', 'del', 'del', 'del', 'del'], 'mixed stat blocks preserve non-zero add');
+
+// buildChangeTree compacts single-child folders, sorts folders before files, and preserves original paths
+const tree = buildChangeTree([
+  { path: 'README.md', status: 'M' },
+  { path: 'frontend/src/Home.svelte', status: 'M' },
+  { path: 'frontend/src/App.svelte', status: 'M' },
+  { path: 'internal\\agent\\agent.go', status: 'M' },
+  { path: 'internal/store/chats.go', status: 'A' },
+  { path: 'go.mod', status: 'M' },
+]);
+
+eq(
+  tree.map((n) => (n.kind === 'folder' ? `dir:${n.label}` : `file:${n.name}`)),
+  ['dir:frontend/src', 'dir:internal', 'file:go.mod', 'file:README.md'],
+  'top-level folders compacted and sorted before root files',
+);
+
+const feFolder = tree[0];
+if (feFolder.kind !== 'folder') throw new Error('expected frontend/src folder');
+eq(feFolder.key, 'frontend/src', 'compacted folder key');
+eq(
+  feFolder.children.map((c) => (c.kind === 'file' ? c.name : c.label)),
+  ['App.svelte', 'Home.svelte'],
+  'files inside compacted folder sorted alphabetically',
+);
+eq(
+  feFolder.filePaths,
+  ['frontend/src/App.svelte', 'frontend/src/Home.svelte'],
+  'folder collects descendant file paths',
+);
+
+const internalFolder = tree[1];
+if (internalFolder.kind !== 'folder') throw new Error('expected internal folder');
+eq(
+  internalFolder.children.map((c) => (c.kind === 'folder' ? `${c.label}:${c.key}` : c.name)),
+  ['agent:internal/agent', 'store:internal/store'],
+  'multi-child folder stays nested without over-compacting',
+);
+eq(
+  internalFolder.filePaths,
+  ['internal\\agent\\agent.go', 'internal/store/chats.go'],
+  'folder preserves original paths including Windows backslashes',
+);
+
+// clampRailWidth respects min, max, and container width minus main-pane reserve
+eq(clampRailWidth(120, 1200), 180, 'clamps to min width');
+eq(clampRailWidth(800, 1200), 640, 'clamps to max width');
+eq(clampRailWidth(500, 620), 360, 'respects container minMain reserve');
+eq(clampRailWidth(320.6, 1200), 321, 'rounds to integer px');
 
 console.log('gitMeta tests passed');

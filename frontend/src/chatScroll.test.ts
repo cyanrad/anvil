@@ -1,4 +1,5 @@
 import { BOTTOM_SNAP_THRESHOLD_PX, resolveAutoStickOnScroll } from './chatScroll.ts';
+import { quickScrollSpeed, quickScrollStep } from './quickScroll.ts';
 
 const eq = (actual: unknown, expected: unknown, label: string): void => {
   if (actual !== expected) {
@@ -109,6 +110,32 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   );
   eq(done.autoStick, true, 'pinned after arriving');
   eq(done.jumpingToBottom, false, 'clears jumpingToBottom upon arrival');
+}
+
+// Slow middle-click scrolling must cross the snap threshold even at high refresh rates.
+{
+  eq(quickScrollSpeed(-7), 0, 'small pointer jitter is ignored');
+  eq(quickScrollSpeed(-80), -quickScrollSpeed(80), 'speed is symmetric');
+  eq(quickScrollSpeed(80) > quickScrollSpeed(20), true, 'speed increases with distance');
+  eq(quickScrollSpeed(800), quickScrollSpeed(1600), 'speed is capped');
+  let pending = 0;
+  let top = 2200;
+  let autoStick = true;
+  for (let frame = 0; frame < 144; frame++) {
+    pending += quickScrollSpeed(-20) / 144;
+    const step = quickScrollStep(pending);
+    if (!step) continue;
+    pending -= step;
+    const next = resolveAutoStickOnScroll(
+      { autoStick, jumpingToBottom: false, prevScrollTop: top },
+      { scrollTop: top + step, scrollHeight: 3000, clientHeight: 800 },
+    );
+    eq(next.shouldSnapToBottom, false, 'quick scroll never fights auto-stick');
+    autoStick = next.autoStick;
+    top = next.nextScrollTop;
+  }
+  eq(autoStick, false, 'slow quick scroll detaches from the bottom');
+  eq(Math.abs(top - 2200 - quickScrollSpeed(-20)) < 2, true, 'fractional movement is retained');
 }
 
 console.log('chatScroll tests passed');

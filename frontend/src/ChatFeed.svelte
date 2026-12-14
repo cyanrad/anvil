@@ -1,11 +1,21 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
-  import type { QuestionAnswerInput } from '../bindings/steel/internal/agent/models.js';
+  import {
+    EffortLevel,
+    type ProviderOption,
+    type QuestionAnswerInput,
+  } from '../bindings/steel/internal/agent/models.js';
   import {
     ReadChatAttachmentTable,
     ReadProjectTable,
   } from '../bindings/steel/internal/store/store.js';
-  import type { ChatAttachment, Ticket } from '../bindings/steel/internal/store/models.js';
+  import type {
+    ChatAttachment,
+    ModelConfig,
+    Ticket,
+  } from '../bindings/steel/internal/store/models.js';
+  import AgentSelector from './AgentSelector.svelte';
   import DataTableViewer from './DataTableViewer.svelte';
   import {
     detectTabularFormatFromPath,
@@ -52,8 +62,15 @@
     groupDisplayParts,
     type CategoryToolGroup,
   } from './toolGroups.js';
+  import { findActiveOutlineId } from './threadOutline.js';
 
   export type { ChatMessagePart, ChatToolCall };
+
+  export interface EditModelSelection {
+    providerId: string;
+    modelId: string;
+    effort: EffortLevel;
+  }
 
   export interface ChatApproval {
     approvalId: string;
@@ -65,8 +82,10 @@
 
   export interface ChatMessage {
     id: string;
+    persistedId?: string;
     role: 'user' | 'assistant';
     text: string;
+    summary?: string;
     attachments?: ChatAttachment[];
     parts?: ChatMessagePart[];
     providerId?: string;
@@ -98,11 +117,19 @@
     messages,
     approvals = [],
     tickets = [],
+    providers = [],
+    providerId = 'gemini',
+    modelId = 'neon',
+    effort = EffortLevel.EffortHigh,
+    modelConfig = null,
     streaming = false,
     onResolveApproval,
     onAnswerQuestion,
     onInspectTicket,
+    onPreviewImage,
     onEditUserMessage,
+    onBranchMessage,
+    onActiveUserMessageChange,
   }: {
     sessionKey?: string;
     scrollResetNonce?: number;
@@ -111,11 +138,23 @@
     messages: ChatMessage[];
     approvals?: ChatApproval[];
     tickets?: Ticket[];
+    providers?: ProviderOption[];
+    providerId?: string;
+    modelId?: string;
+    effort?: EffortLevel;
+    modelConfig?: ModelConfig | null;
     streaming?: boolean;
     onResolveApproval?: (approvalId: string, approved: boolean) => void;
     onAnswerQuestion?: (input: QuestionAnswerInput) => void;
     onInspectTicket?: (ticket: Ticket) => void;
-    onEditUserMessage?: (messageIndex: number, nextText: string) => void | Promise<void>;
+    onPreviewImage: (attachment: ChatAttachment) => void;
+    onBranchMessage?: (messageId: string) => Promise<void>;
+    onEditUserMessage?: (
+      messageIndex: number,
+      nextText: string,
+      selection?: EditModelSelection,
+    ) => void | Promise<void>;
+    onActiveUserMessageChange?: (messageId: string | null) => void;
   } = $props();
 
   const statusMeta = (status: string) =>
@@ -126,9 +165,10 @@
   let autoStick = $state(true);
   let switchingThread = false;
   let jumpingToBottom = false;
+  let jumpingToMessage = false;
+  let jumpScrollTimer: ReturnType<typeof setTimeout> | undefined;
   let lastScrollTop = 0;
   let switchSeq = 0;
-  let lightboxAttachment = $state<ChatAttachment | null>(null);
   let tableModal = $state<{
     title: string;
     loading: boolean;
@@ -143,7 +183,16 @@
   let copiedMap = $state<Record<string, boolean>>({});
   let editingMsgId = $state<string | null>(null);
   let editingDraft = $state('');
+  let editingWidthPx = $state(0);
+  let editProviderId = $state('gemini');
+  let editModelId = $state('neon');
+  let editEffort = $state<EffortLevel>(EffortLevel.EffortHigh);
+  let editSelectorDropDown = $state(false);
   let editTextareaEl: HTMLTextAreaElement | undefined = $state();
+  let highlightedMsgId = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollSpyRaf = 0;
+  let lastReportedActiveMsgId: string | null = null;
 
   // Thread-level Ctrl+F search state (uses CSS Custom Highlight API so Svelte DOM stays untouched).
   let findOpen = $state(false);
@@ -183,6 +232,37 @@
     }
   };
 
+  const endProgrammaticTargetScroll = (): void => {
+    jumpingToMessage = false;
+    if (jumpScrollTimer) {
+      clearTimeout(jumpScrollTimer);
+      jumpScrollTimer = undefined;
+    }
+    if (scrollEl) {
+      lastScrollTop = scrollEl.scrollTop;
+    }
+  };
+
+  const beginProgrammaticTargetScroll = (): void => {
+    if (!scrollEl) return;
+    switchSeq += 1;
+    switchingThread = false;
+    autoStick = false;
+    jumpingToBottom = false;
+    jumpingToMessage = true;
+    if (jumpScrollTimer) clearTimeout(jumpScrollTimer);
+    const el = scrollEl;
+    const onEnd = () => {
+      el.removeEventListener('scrollend', onEnd);
+      endProgrammaticTargetScroll();
+    };
+    el.addEventListener('scrollend', onEnd, { once: true });
+    jumpScrollTimer = setTimeout(() => {
+      el.removeEventListener('scrollend', onEnd);
+      endProgrammaticTargetScroll();
+    }, 750);
+  };
+
   const scrollRangeIntoView = (range: Range, smooth = true): void => {
     if (!scrollEl) return;
     const rangeRect = range.getBoundingClientRect();
@@ -193,7 +273,7 @@
       (rangeRect.top - containerRect.top) -
       containerRect.height / 2 +
       rangeRect.height / 2;
-    autoStick = false;
+    beginProgrammaticTargetScroll();
     scrollEl.scrollTo({
       top: Math.max(0, targetTop),
       behavior: smooth ? 'smooth' : 'auto',
@@ -316,7 +396,7 @@
   const handleGlobalFindKeydown = (e: KeyboardEvent): void => {
     // Only claim Ctrl+F when the Home thread view is actually visible (App keeps Home mounted).
     if (!scrollEl || scrollEl.offsetParent === null) return;
-    if (lightboxAttachment || tableModal) return;
+    if (tableModal || (e.target instanceof Element && e.target.closest('dialog[open]'))) return;
     if (e.key === 'Escape' && findOpen) {
       e.preventDefault();
       e.stopPropagation();
@@ -338,10 +418,30 @@
   onDestroy(() => {
     window.removeEventListener('keydown', handleGlobalFindKeydown, true);
     clearThreadHighlights();
+    if (highlightTimer) clearTimeout(highlightTimer);
+    if (jumpScrollTimer) clearTimeout(jumpScrollTimer);
+    if (scrollSpyRaf) cancelAnimationFrame(scrollSpyRaf);
   });
 
   const copyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const codeCopyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+  let branchingId = $state('');
+  let branchErrorId = $state('');
+
+  const branchFrom = async (msg: ChatMessage): Promise<void> => {
+    if (!onBranchMessage || branchingId || msg.streaming || !msg.persistedId) return;
+    branchingId = msg.id;
+    branchErrorId = '';
+    try {
+      await onBranchMessage(msg.persistedId);
+    } catch (err) {
+      console.error('Branch thread:', err);
+      branchErrorId = msg.id;
+    } finally {
+      branchingId = '';
+    }
+  };
 
   const copyToClipboard = async (text: string): Promise<boolean> => {
     try {
@@ -416,11 +516,23 @@
   const autoResizeEdit = (): void => {
     if (!editTextareaEl) return;
     editTextareaEl.style.height = 'auto';
-    editTextareaEl.style.height = `${Math.min(Math.max(editTextareaEl.scrollHeight, 56), 260)}px`;
+    editTextareaEl.style.height = `${Math.min(Math.max(editTextareaEl.scrollHeight, 21), 260)}px`;
   };
 
-  const startEdit = (msg: ChatMessage): void => {
+  const startEdit = (msg: ChatMessage, e?: MouseEvent): void => {
     if (streaming || !onEditUserMessage) return;
+    const trigger = e?.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+    const bubbleEl = trigger?.closest('.msg-user-group')?.querySelector<HTMLElement>('.msg-user');
+    const bubbleRect = bubbleEl?.getBoundingClientRect();
+    const scrollRect = scrollEl?.getBoundingClientRect();
+    editingWidthPx = bubbleRect ? Math.ceil(bubbleRect.width) : 0;
+    // Open the AgentSelector menu downward when the bubble sits near the top of the scroll viewport so it never clips.
+    editSelectorDropDown = Boolean(
+      bubbleRect && scrollRect && bubbleRect.top - scrollRect.top < 180,
+    );
+    editProviderId = providerId;
+    editModelId = modelId;
+    editEffort = effort;
     editingMsgId = msg.id;
     editingDraft = msg.text;
     void tick().then(() => {
@@ -434,6 +546,7 @@
   const cancelEdit = (): void => {
     editingMsgId = null;
     editingDraft = '';
+    editingWidthPx = 0;
   };
 
   const submitEdit = (msgIndex: number, msg: ChatMessage): void => {
@@ -441,9 +554,15 @@
     const trimmed = editingDraft.trim();
     const hasAtts = (msg.attachments?.length ?? 0) > 0;
     if (!trimmed && !hasAtts) return;
+    const selection: EditModelSelection = {
+      providerId: editProviderId,
+      modelId: editModelId,
+      effort: editEffort,
+    };
     editingMsgId = null;
     editingDraft = '';
-    void onEditUserMessage(msgIndex, trimmed);
+    editingWidthPx = 0;
+    void onEditUserMessage(msgIndex, trimmed, selection);
   };
 
   const toggleToolOpen = (key: string): void => {
@@ -541,6 +660,7 @@
     void _nonce;
     editingMsgId = null;
     editingDraft = '';
+    editingWidthPx = 0;
     const seq = ++switchSeq;
     autoStick = true;
     jumpingToBottom = false;
@@ -554,6 +674,7 @@
           if (seq !== switchSeq) return;
           scrollToBottomNow();
           switchingThread = false;
+          scheduleScrollSpy();
         });
       });
     });
@@ -588,7 +709,7 @@
     const el = scrollEl;
     if (!el) return;
     el.addEventListener('click', handleMessagesClick);
-    const cancelEvents = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
+    const cancelEvents = ['wheel', 'pointerdown', 'touchstart', 'keydown', 'quickscrollstart'] as const;
     for (const type of cancelEvents) {
       el.addEventListener(type, cancelJumpToBottom, { passive: true });
     }
@@ -600,10 +721,68 @@
     };
   });
 
+  const updateActiveUserMessage = (): void => {
+    if (!onActiveUserMessageChange || !scrollEl || !contentEl) return;
+    const containerRect = scrollEl.getBoundingClientRect();
+    const nodes = contentEl.querySelectorAll<HTMLElement>('.msg-user-group[data-msg-id]');
+    const positions: { id: string; top: number }[] = [];
+    for (const node of nodes) {
+      const id = node.dataset.msgId;
+      if (!id) continue;
+      positions.push({ id, top: node.getBoundingClientRect().top - containerRect.top });
+    }
+    const nextActive = findActiveOutlineId(positions, 72);
+    if (nextActive !== lastReportedActiveMsgId) {
+      lastReportedActiveMsgId = nextActive;
+      onActiveUserMessageChange(nextActive);
+    }
+  };
+
+  const scheduleScrollSpy = (): void => {
+    if (!onActiveUserMessageChange || scrollSpyRaf !== 0) return;
+    scrollSpyRaf = requestAnimationFrame(() => {
+      scrollSpyRaf = 0;
+      updateActiveUserMessage();
+    });
+  };
+
+  export const scrollToMessage = (messageId: string): void => {
+    if (!scrollEl || !contentEl || !messageId) return;
+    const nodes = contentEl.querySelectorAll<HTMLElement>('[data-msg-id]');
+    let target: HTMLElement | null = null;
+    for (const node of nodes) {
+      if (node.dataset.msgId === messageId || node.dataset.persistedId === messageId) {
+        target = node;
+        break;
+      }
+    }
+    if (!target) return;
+    const containerRect = scrollEl.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const targetTop = Math.max(0, scrollEl.scrollTop + (targetRect.top - containerRect.top) - 18);
+    beginProgrammaticTargetScroll();
+    scrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+    const resolvedId = target.dataset.msgId ?? messageId;
+    if (target.classList.contains('msg-user-group')) {
+      lastReportedActiveMsgId = resolvedId;
+      onActiveUserMessageChange?.(resolvedId);
+    }
+    if (highlightTimer) clearTimeout(highlightTimer);
+    highlightedMsgId = resolvedId;
+    highlightTimer = setTimeout(() => {
+      highlightedMsgId = null;
+    }, 900);
+  };
+
   const handleScroll = (): void => {
     if (!scrollEl || scrollEl.clientHeight === 0) return;
     if (switchingThread) {
       scrollToBottomNow();
+      return;
+    }
+    if (jumpingToMessage) {
+      // Ignore intermediate smooth-scroll frames so autoStick near bottom never snaps back and cancels the jump.
+      lastScrollTop = scrollEl.scrollTop;
       return;
     }
     const next = resolveAutoStickOnScroll(
@@ -620,11 +799,15 @@
     if (next.shouldSnapToBottom) {
       scrollToBottomNow();
     }
+    scheduleScrollSpy();
   };
 
-  // Any direct user scroll input cancels an in-flight jump-to-bottom animation.
+  // Any direct user scroll input cancels an in-flight programmatic scroll animation.
   const cancelJumpToBottom = (): void => {
     jumpingToBottom = false;
+    if (jumpingToMessage) {
+      endProgrammaticTargetScroll();
+    }
   };
 
   const jumpToBottom = (): void => {
@@ -674,14 +857,38 @@
     if (e.key === 'Escape') {
       if (tableModal) {
         tableModal = null;
-      } else if (lightboxAttachment) {
-        lightboxAttachment = null;
       } else if (editingMsgId) {
+        if (contentEl?.querySelector('.msg-user.editing .agent-bar.menu-open')) return;
         cancelEdit();
       }
     }
   }}
 />
+
+{#snippet branchAction(msg: ChatMessage)}
+  {#if onBranchMessage && msg.persistedId}
+    <button
+      type="button"
+      class="msg-action-btn"
+      class:busy={branchingId === msg.id}
+      aria-label="Branch into a new thread from this message"
+      aria-busy={branchingId === msg.id || undefined}
+      title="Branch into a new thread"
+      disabled={Boolean(branchingId)}
+      onclick={() => void branchFrom(msg)}
+    >
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true">
+        <circle cx="4.5" cy="3.5" r="1.5" />
+        <circle cx="4.5" cy="12.5" r="1.5" />
+        <circle cx="11.5" cy="5" r="1.5" />
+        <path d="M4.5 5v6M11.5 6.5c0 2.5-7 2-7 4.5" />
+      </svg>
+    </button>
+    {#if branchErrorId === msg.id}
+      <span class="branch-error" role="alert">Couldn’t branch here. Try reopening the thread.</span>
+    {/if}
+  {/if}
+{/snippet}
 
 <section class="chat-feed" aria-label="Agent conversation">
   <FindBar
@@ -713,8 +920,14 @@
         {@const atts = msg.attachments ?? []}
         {@const isEditing = editingMsgId === msg.id}
         {@const userCopyKey = `u:${msg.id}`}
-        <div class="msg-user-group" class:editing={isEditing}>
-          <article class="msg-user" class:editing={isEditing}>
+        <div
+          class="msg-user-group"
+          class:editing={isEditing}
+          data-msg-id={msg.id}
+          data-persisted-id={msg.persistedId ?? msg.id}
+          style={isEditing && editingWidthPx > 0 ? `width: ${editingWidthPx}px` : undefined}
+        >
+          <article class="msg-user" class:editing={isEditing} class:jump-highlight={highlightedMsgId === msg.id}>
             {#if atts.length > 0}
               <div class="user-attachments">
                 {#each atts as att (att.id)}
@@ -734,7 +947,9 @@
                       type="button"
                       class="user-att-thumb"
                       title={att.name}
-                      onclick={() => (lightboxAttachment = att)}
+                      aria-label={`Preview ${att.name}`}
+                      aria-haspopup="dialog"
+                      onclick={() => onPreviewImage(att)}
                     >
                       <img src={att.url} alt={att.name} />
                     </button>
@@ -747,11 +962,12 @@
                 bind:this={editTextareaEl}
                 bind:value={editingDraft}
                 class="user-edit-input"
-                rows="2"
+                rows="1"
                 aria-label="Edit prompt"
                 oninput={autoResizeEdit}
                 onkeydown={(e) => {
                   if (e.key === 'Escape') {
+                    if (contentEl?.querySelector('.msg-user.editing .agent-bar.menu-open')) return;
                     e.preventDefault();
                     cancelEdit();
                   } else if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
@@ -760,16 +976,59 @@
                   }
                 }}
               ></textarea>
-              <div class="user-edit-actions">
-                <button type="button" class="edit-btn cancel" onclick={cancelEdit}>CANCEL</button>
-                <button
-                  type="button"
-                  class="edit-btn save"
-                  disabled={streaming || (!editingDraft.trim() && atts.length === 0)}
-                  onclick={() => submitEdit(msgIndex, msg)}
-                >
-                  SAVE & SEND
-                </button>
+              <div class="user-edit-footer">
+                <div class="user-edit-selector">
+                  {#if providers.length > 0}
+                    <AgentSelector
+                      inline
+                      dropDown={editSelectorDropDown}
+                      {providers}
+                      providerId={editProviderId}
+                      modelId={editModelId}
+                      effort={editEffort}
+                      {modelConfig}
+                      disabled={streaming}
+                      onChange={(next) => {
+                        editProviderId = next.providerId;
+                        editModelId = next.modelId;
+                        editEffort = next.effort;
+                      }}
+                    />
+                  {/if}
+                </div>
+                <div class="user-edit-actions">
+                  <button
+                    type="button"
+                    class="edit-icon-btn cancel"
+                    aria-label="Cancel edit"
+                    title="Cancel (Esc)"
+                    onmousedown={(e) => e.preventDefault()}
+                    onclick={cancelEdit}
+                  >
+                    <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                      <line class="groove" x1="3.5" y1="3.5" x2="10.5" y2="10.5" />
+                      <line class="groove" x1="10.5" y1="3.5" x2="3.5" y2="10.5" />
+                      <line class="leds leds-x" x1="3.5" y1="3.5" x2="10.5" y2="10.5" />
+                      <line class="leds leds-x" x1="10.5" y1="3.5" x2="3.5" y2="10.5" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="edit-icon-btn save"
+                    aria-label="Save and send"
+                    title="Save & send (Enter)"
+                    disabled={streaming || (!editingDraft.trim() && atts.length === 0)}
+                    onmousedown={(e) => e.preventDefault()}
+                    onclick={() => submitEdit(msgIndex, msg)}
+                  >
+                    <svg viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                      <line class="groove" x1="2" y1="7" x2="11.5" y2="7" />
+                      <path class="groove" d="M7.5 3L11.5 7L7.5 11" />
+                      <line class="leds leds-shaft" x1="2" y1="7" x2="11.5" y2="7" />
+                      <path class="leds leds-head" d="M7.5 3L11.5 7L7.5 11" />
+                    </svg>
+                  </button>
+                </div>
               </div>
             {:else if msg.text.trim().length > 0}
               <p class="user-text">
@@ -786,6 +1045,15 @@
                       <span class="user-chip-dot" aria-hidden="true"></span>
                       <span class="user-chip-label">{seg.ticket.title}</span>
                     </button>
+                  {:else if seg.kind === 'tool'}
+                    <span
+                      class="user-tool-chip"
+                      style="--tool-color: {seg.tool.accentColor}; --tool-glow: {seg.tool.accentGlow}"
+                      title={`${seg.tool.token} - ${seg.tool.description}`}
+                    >
+                      <span class="user-tool-dot" aria-hidden="true"></span>
+                      <span class="user-chip-label">{seg.tool.token}</span>
+                    </span>
                   {:else}
                     {seg.text}
                   {/if}
@@ -836,7 +1104,7 @@
                   disabled={streaming}
                   aria-label="Edit prompt"
                   title={streaming ? 'Wait for response or press Ctrl+C to edit' : 'Edit prompt & resend'}
-                  onclick={() => startEdit(msg)}
+                  onclick={(e) => startEdit(msg, e)}
                 >
                   <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path
@@ -849,6 +1117,7 @@
                   </svg>
                 </button>
               {/if}
+              {@render branchAction(msg)}
             </div>
           {/if}
         </div>
@@ -858,7 +1127,13 @@
         {@const visibleParts = getVisibleParts(msg)}
         {@const { bodyParts, checklistParts } = partitionChecklistParts(visibleParts)}
         {@const displayItems = groupDisplayParts(bodyParts, Boolean(msg.streaming))}
-        <article class="msg-assistant" class:streaming={Boolean(msg.streaming)}>
+        <article
+          class="msg-assistant"
+          class:streaming={Boolean(msg.streaming)}
+          class:jump-highlight={highlightedMsgId === msg.id}
+          data-msg-id={msg.id}
+          data-persisted-id={msg.persistedId ?? msg.id}
+        >
           <div class="assistant-meta">
             <span class="meta-provider" style="color: {pMeta.color}">{pMeta.label.toUpperCase()}</span>
             <span class="meta-sep" aria-hidden="true">//</span>
@@ -905,14 +1180,13 @@
                     {/if}
                   </button>
                   {#if xlsxToolPath}
-                    <button
-                      type="button"
-                      class="tool-table-btn"
-                      title={`Preview ${xlsxToolPath} as table`}
+                    <IconButton
+                      compact
+                      icon="table"
+                      label={`Preview ${xlsxToolPath} as table`}
+                      style="margin-right: 8px; color: #86efac"
                       onclick={() => void openProjectTableFile(xlsxToolPath)}
-                    >
-                      TABLE
-                    </button>
+                    />
                   {/if}
                 </div>
                 {#if isToolOpen && toolPart.tool.output}
@@ -952,7 +1226,7 @@
               >
                 <span class="tool-group-dot" class:running={thinkActive} aria-hidden="true"></span>
                 <span class="tool-group-text">
-                  <span class="tool-group-label">thinking</span>
+                  <span class="tool-group-label">Thinking</span>
                 </span>
                 <svg
                   class="tool-group-chevron"
@@ -1241,8 +1515,8 @@
           {#if !msg.streaming}
             {@const assistantCopyText = extractAssistantCopyText(msg)}
             {@const assistantCopyKey = `a:${msg.id}`}
-            {#if assistantCopyText.length > 0}
-              <div class="msg-actions assistant-actions" class:copied={Boolean(copiedMap[assistantCopyKey])}>
+            <div class="msg-actions assistant-actions" class:copied={Boolean(copiedMap[assistantCopyKey])}>
+              {#if assistantCopyText.length > 0}
                 <button
                   type="button"
                   class="msg-action-btn"
@@ -1273,8 +1547,9 @@
                     </svg>
                   {/if}
                 </button>
-              </div>
-            {/if}
+              {/if}
+              {@render branchAction(msg)}
+            </div>
           {/if}
         </article>
       {/if}
@@ -1330,21 +1605,6 @@
       <path d="M6 13l6 6 6-6" />
     </svg>
   </button>
-
-  {#if lightboxAttachment}
-    <div
-      class="lightbox-backdrop"
-      role="presentation"
-      onclick={(e) => {
-        if (e.target === e.currentTarget) lightboxAttachment = null;
-      }}
-    >
-      <div class="lightbox-content" role="dialog" aria-modal="true" aria-label={lightboxAttachment.name}>
-        <img src={lightboxAttachment.url} alt={lightboxAttachment.name} />
-        <span class="lightbox-name">{lightboxAttachment.name}</span>
-      </div>
-    </div>
-  {/if}
 
   {#if tableModal}
     <div
@@ -1491,8 +1751,8 @@
   }
 
   .msg-user-group.editing {
-    width: min(560px, 86%);
-    max-width: 86%;
+    min-width: min(260px, 82%);
+    max-width: 82%;
   }
 
   /* Carved user message pocket matching .etched-well. */
@@ -1512,15 +1772,19 @@
 
   .msg-user.editing {
     width: 100%;
-    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .msg-user.jump-highlight {
     box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.6),
-      0 0 0 1px rgba(255, 255, 255, 0.04);
+      inset 0 2px 5px rgba(0, 0, 0, 0.5),
+      0 0 0 1px rgba(228, 228, 231, 0.24),
+      0 0 16px rgba(228, 228, 231, 0.1);
+    transition: box-shadow 260ms ease;
   }
 
   .user-edit-input {
     width: 100%;
-    min-height: 56px;
+    min-height: 21px;
     max-height: 260px;
     padding: 0;
     border: none;
@@ -1530,52 +1794,122 @@
     font: inherit;
     font-size: 13.5px;
     line-height: 1.55;
-    color: #f4f4f5;
+    color: #e4e4e7;
+  }
+
+  .user-edit-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: -2px;
+  }
+
+  .user-edit-selector {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
   }
 
   .user-edit-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    gap: 2px;
+    flex: 0 0 auto;
   }
 
-  .edit-btn {
-    padding: 4px 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    background: #1b1b1f;
-    font: inherit;
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0.12em;
-    color: #a1a1aa;
+  .edit-icon-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: transform 90ms ease, opacity 140ms ease;
   }
 
-  .edit-btn:hover:not(:disabled) {
-    background: #242429;
-    border-color: rgba(255, 255, 255, 0.18);
-    color: #f4f4f5;
+  .edit-icon-btn:active:not(:disabled) {
+    transform: translateY(0.5px);
   }
 
-  .edit-btn.save {
-    background: rgba(244, 244, 245, 0.12);
-    border-color: rgba(244, 244, 245, 0.22);
-    color: #f4f4f5;
+  .edit-icon-btn:focus-visible {
+    outline: 1px solid rgba(255, 255, 255, 0.25);
+    outline-offset: -2px;
+    border-radius: 4px;
   }
 
-  .edit-btn.save:hover:not(:disabled) {
-    background: rgba(244, 244, 245, 0.2);
-    border-color: rgba(244, 244, 245, 0.34);
-  }
-
-  .edit-btn:disabled {
-    opacity: 0.4;
+  .edit-icon-btn:disabled {
+    opacity: 0.35;
     cursor: not-allowed;
+  }
+
+  .edit-icon-btn svg {
+    width: 14px;
+    height: 14px;
+    overflow: visible;
+  }
+
+  .edit-icon-btn .groove {
+    stroke: #52525b;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 -1px 0 rgba(0, 0, 0, 0.95))
+      drop-shadow(0 0.75px 0 rgba(255, 255, 255, 0.2));
+    transition: stroke 180ms ease, opacity 180ms ease, filter 180ms ease;
+  }
+
+  .edit-icon-btn .leds {
+    stroke-width: 1.65;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 180ms ease, filter 180ms ease;
+  }
+
+  /* Diagonal L = 7*sqrt(2) ~= 9.8995 -> 5 symmetric LED dots at 0..9.84 */
+  .edit-icon-btn .leds-x {
+    stroke-dasharray: 0.01 2.45;
+  }
+
+  /* Shaft L = 9.5 -> 5 symmetric LED dots at 0..9.44 */
+  .edit-icon-btn .leds-shaft {
+    stroke-dasharray: 0.01 2.35;
+  }
+
+  /* Arrowhead L = 8*sqrt(2) ~= 11.314 -> 5 symmetric LED dots including both tips and apex */
+  .edit-icon-btn .leds-head {
+    stroke-dasharray: 0.01 2.81;
+  }
+
+  .edit-icon-btn.save:is(:hover, :focus-visible):not(:disabled) .groove {
+    stroke: #a1a1aa;
+    opacity: 0.45;
+    filter: drop-shadow(0 0 3px rgba(212, 212, 216, 0.4));
+  }
+
+  .edit-icon-btn.save:is(:hover, :focus-visible):not(:disabled) .leds {
+    stroke: #f4f4f5;
+    opacity: 1;
+    filter: drop-shadow(0 0 2px rgba(244, 244, 245, 0.95))
+      drop-shadow(0 0 7px rgba(212, 212, 216, 0.65));
+  }
+
+  .edit-icon-btn.cancel:is(:hover, :focus-visible):not(:disabled) .groove {
+    stroke: #ef4444;
+    opacity: 0.4;
+    filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.45));
+  }
+
+  .edit-icon-btn.cancel:is(:hover, :focus-visible):not(:disabled) .leds {
+    stroke: #fca5a5;
+    opacity: 1;
+    filter: drop-shadow(0 0 2px rgba(252, 165, 165, 0.95))
+      drop-shadow(0 0 7px rgba(239, 68, 68, 0.75));
   }
 
   .msg-actions {
@@ -1593,6 +1927,20 @@
   .assistant-actions {
     justify-content: flex-start;
     margin-top: -2px;
+  }
+
+  .msg-action-btn.busy {
+    animation: branch-pulse 900ms ease-in-out infinite;
+  }
+
+  @keyframes branch-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+
+  .branch-error {
+    color: #fca5a5;
+    font-size: 12px;
   }
 
   .msg-user-group:hover .msg-actions,
@@ -1665,43 +2013,6 @@
     max-width: 220px;
     max-height: 160px;
     object-fit: cover;
-  }
-
-  .lightbox-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 32px;
-    background: rgba(9, 9, 11, 0.82);
-    backdrop-filter: blur(6px);
-    cursor: zoom-out;
-  }
-
-  .lightbox-content {
-    max-width: 90vw;
-    max-height: 88vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    cursor: default;
-  }
-
-  .lightbox-content img {
-    max-width: 90vw;
-    max-height: 80vh;
-    border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
-    object-fit: contain;
-  }
-
-  .lightbox-name {
-    font-size: 12px;
-    color: #a1a1aa;
   }
 
   .user-att-table {
@@ -1858,27 +2169,6 @@
     min-width: 0;
   }
 
-  .tool-table-btn {
-    flex: 0 0 auto;
-    margin-right: 8px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: 5px;
-    border: 1px solid rgba(74, 222, 128, 0.28);
-    background: rgba(74, 222, 128, 0.08);
-    color: #86efac;
-    font: inherit;
-    font-size: 9px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    cursor: pointer;
-  }
-
-  .tool-table-btn:hover {
-    background: rgba(74, 222, 128, 0.16);
-    color: #bbf7d0;
-  }
-
   .user-text {
     margin: 0;
     font-size: 13.5px;
@@ -1932,11 +2222,47 @@
     white-space: nowrap;
   }
 
+  .user-tool-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: min(240px, 100%);
+    height: 20px;
+    margin: 0 1px;
+    padding: 0 7px 0 6px;
+    vertical-align: middle;
+    border-radius: 6px;
+    background: #1c1c20;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+    color: #e4e4e7;
+  }
+
+  .user-tool-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--tool-color, #60a5fa);
+    box-shadow: 0 0 5px var(--tool-glow, rgba(96, 165, 250, 0.45));
+  }
+
   .msg-assistant {
     align-self: stretch;
     display: flex;
     flex-direction: column;
     gap: 10px;
+    border-radius: 10px;
+    transition: box-shadow 260ms ease, background-color 260ms ease;
+  }
+
+  .msg-assistant.jump-highlight {
+    background-color: rgba(255, 255, 255, 0.03);
+    box-shadow: 0 0 0 1px rgba(228, 228, 231, 0.18);
   }
 
   .msg-assistant.streaming {

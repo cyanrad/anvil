@@ -19,24 +19,24 @@ const (
 
 // resolveProviderHandoff determines the native CLI conversation ID (if any) for providerID inside chatID,
 // and builds a handoff context prefix containing any prior turns and tool logs this provider has not seen yet.
-func resolveProviderHandoff(st *store.Store, chatID, providerID, fallbackConvID string) (resumeConvID string, handoffPrefix string) {
+func resolveProviderHandoff(st *store.Store, chatID, providerID, fallbackConvID string) (resumeConvID, handoffPrefix, attachmentsDir string) {
 	if st == nil || strings.TrimSpace(chatID) == "" {
-		return strings.TrimSpace(fallbackConvID), ""
+		return strings.TrimSpace(fallbackConvID), "", ""
 	}
 
 	detail, err := st.GetChat(chatID)
 	if err != nil {
-		return strings.TrimSpace(fallbackConvID), ""
+		return strings.TrimSpace(fallbackConvID), "", ""
 	}
 	prior := detail.Messages
 	if len(prior) == 0 {
 		if detail.Chat.ProviderID == providerID {
 			if cid := strings.TrimSpace(detail.Chat.ConversationID); cid != "" {
-				return cid, ""
+				return cid, "", ""
 			}
-			return strings.TrimSpace(fallbackConvID), ""
+			return strings.TrimSpace(fallbackConvID), "", ""
 		}
-		return "", ""
+		return "", "", ""
 	}
 
 	writeOverflow := func(cid, full string) string {
@@ -46,24 +46,36 @@ func resolveProviderHandoff(st *store.Store, chatID, providerID, fallbackConvID 
 	sess, found, err := st.GetChatProviderSession(chatID, providerID)
 	if err == nil && found && strings.TrimSpace(sess.ConversationID) != "" {
 		resumeConvID = strings.TrimSpace(sess.ConversationID)
-		missed := messagesAfterID(prior, sess.LastMessageID)
-		if len(missed) == 0 {
-			return resumeConvID, ""
+		prior = messagesAfterID(prior, sess.LastMessageID)
+		if len(prior) == 0 {
+			return resumeConvID, "", ""
 		}
-		return resumeConvID, buildProviderHandoffPrefix(chatID, missed, true, maxInlineHandoffChars, writeOverflow)
-	}
-
-	// Legacy single-provider chats created before chat_provider_sessions existed can resume natively when the provider matches.
-	if !found && detail.Chat.ProviderID == providerID {
+	} else if !found && detail.Chat.ProviderID == providerID {
+		// Legacy single-provider chats can still resume their saved session.
 		if cid := strings.TrimSpace(detail.Chat.ConversationID); cid != "" {
-			return cid, ""
+			return cid, "", ""
 		}
-		return strings.TrimSpace(fallbackConvID), ""
 	}
 
-	// Switching to a provider that has no native session yet in this chat: start a fresh native session
-	// and feed it the prior conversation transcript + tool logs.
-	return "", buildProviderHandoffPrefix(chatID, prior, false, maxInlineHandoffChars, writeOverflow)
+	// A branch or rewind can keep the same provider but deliberately clear its
+	// native session. Never resume a stale client ID instead of the kept history.
+	for i, msg := range prior {
+		if msg.Role != "user" || msg.AttachmentsJSON == "[]" {
+			continue
+		}
+		var attachments []store.ChatAttachment
+		if json.Unmarshal([]byte(msg.AttachmentsJSON), &attachments) != nil {
+			continue
+		}
+		for _, att := range attachments {
+			if path, err := st.ResolveChatAttachmentPath(detail.Chat.ProjectID, att.FileName); err == nil {
+				attachmentsDir = st.ChatAttachmentsDir(detail.Chat.ProjectID)
+				prior[i].Text += fmt.Sprintf("\n[Attachment: %s (%s)]", path, att.Name)
+			}
+		}
+	}
+	handoffPrefix = buildProviderHandoffPrefix(chatID, prior, resumeConvID != "", maxInlineHandoffChars, writeOverflow)
+	return resumeConvID, handoffPrefix, attachmentsDir
 }
 
 func messagesAfterID(messages []store.ChatMessageRecord, lastID string) []store.ChatMessageRecord {
@@ -100,7 +112,7 @@ func buildProviderHandoffPrefix(
 	}
 
 	header := "[Steel Provider Handoff]\n" +
-		"You are continuing an existing conversation previously handled by another provider. " +
+		"You are continuing an existing conversation in a new session. " +
 		"Below are the prior user prompts, assistant replies, and tool/action logs. " +
 		"Use this context to continue seamlessly without asking the user to repeat themselves.\n\n"
 	if isDelta {

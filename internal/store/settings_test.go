@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestGlobalContextPreservesExternalEdits(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.SaveGlobalContext("", "original"); err != nil {
+		t.Fatal(err)
+	}
+	const external = "# Rules\r\n  Keep indentation.  \r\n<!-- note -->\r\n"
+	if err := os.WriteFile(filepath.Join(st.DataDir(), "AGENTS.md"), []byte(external), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveGlobalContext("original", "stale draft"); err == nil {
+		t.Fatal("expected conflict after external edit")
+	}
+	if got, err := st.GetGlobalContext(); err != nil || got != external {
+		t.Fatalf("external content changed: %q, %v", got, err)
+	}
+}
+
 func TestModelConfigRoundTrip(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -26,6 +48,12 @@ func TestModelConfigRoundTrip(t *testing.T) {
 		DefaultProviderID: "claude",
 		DefaultModelID:    "sonnet",
 		DefaultEffort:     "low",
+
+		DisableTitleGeneration: true,
+		TitleProviderID:        "gemini",
+		TitleModelID:           "carbon",
+		TitleEffort:            "medium",
+
 		ProviderDefaults: map[string]string{
 			"gemini": "hydrogen",
 			"claude": "sonnet",
@@ -50,6 +78,10 @@ func TestModelConfigRoundTrip(t *testing.T) {
 	}
 	if reloaded.DefaultProviderID != want.DefaultProviderID || reloaded.DefaultModelID != want.DefaultModelID || reloaded.DefaultEffort != want.DefaultEffort {
 		t.Fatalf("overall default mismatch: got %+v, want %+v", reloaded, want)
+	}
+	if !reloaded.DisableTitleGeneration || reloaded.TitleProviderID != want.TitleProviderID ||
+		reloaded.TitleModelID != want.TitleModelID || reloaded.TitleEffort != want.TitleEffort {
+		t.Fatalf("title preferences mismatch: got %+v, want %+v", reloaded, want)
 	}
 	for k, v := range want.ProviderDefaults {
 		if reloaded.ProviderDefaults[k] != v {
@@ -85,5 +117,8 @@ func TestModelConfigRoundTrip(t *testing.T) {
 	}
 	if fromFile.DefaultProviderID != "gemini" || fromFile.DefaultEffort != "xhigh" {
 		t.Fatalf("expected manual config.json override, got %+v", fromFile)
+	}
+	if fromFile.DisableTitleGeneration || fromFile.TitleProviderID != "" {
+		t.Fatal("legacy configs should generate titles using the overall default")
 	}
 }

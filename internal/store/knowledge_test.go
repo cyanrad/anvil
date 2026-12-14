@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -34,6 +35,42 @@ func TestProjectKanbanStatusAndMigration(t *testing.T) {
 	})
 	if err != nil || updated.Status != ProjectStatusInProgress {
 		t.Fatalf("UpdateProject status failed: err=%v status=%q", err, updated.Status)
+	}
+}
+
+func TestRenameProjectPreservesMetadataAndIndex(t *testing.T) {
+	st := openTestStore(t)
+	p, err := st.CreateProject(CreateProjectInput{
+		Name: "Alpha", Folder: t.TempDir(), Status: ProjectStatusInProgress,
+		Description: "Summary", Documentation: "Notes", Context: "Rules",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := st.EnsureProjectIndexPage(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RenameProject(p.ID, "  "); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("blank name: %v", err)
+	}
+	if _, err := st.RenameProject("missing", "Beta"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project: %v", err)
+	}
+	if err := os.Remove(p.Folder); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.RenameProject(p.ID, "  New Name  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Name, p.UpdatedAt = "New Name", got.UpdatedAt
+	if got != p {
+		t.Fatalf("unexpected project after rename: %+v", got)
+	}
+	page, err := st.GetProjectPage(index.ID)
+	if err != nil || page.Title != got.Name || page.Slug != "new-name" || page.Content != index.Content || !page.IsIndex {
+		t.Fatalf("unexpected index after rename: %+v, %v", page, err)
 	}
 }
 

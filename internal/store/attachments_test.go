@@ -85,6 +85,78 @@ func TestChatAttachmentsStorageAndPersistence(t *testing.T) {
 	}
 }
 
+func TestTicketDescriptionImages(t *testing.T) {
+	st := openTestStore(t)
+	p, err := st.CreateProject(CreateProjectInput{Name: "Screens", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CreateTicketInput{
+		ProjectID: p.ID, Title: "Compare screens", Description: "Check alignment",
+		Status: StatusTodo, Importance: ImportanceValuable, Urgency: UrgencyLater,
+	}
+	task, err := st.CreateTicket(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the schema immediately before task images were introduced.
+	if _, err := st.db.Exec("ALTER TABLE tickets DROP COLUMN images_json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateTicketsIfNeeded(st.db); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := st.GetTicket(task.ID)
+	if err != nil || len(legacy.Images) != 0 || legacy.Description != in.Description {
+		t.Fatalf("legacy task: %+v, %v", legacy, err)
+	}
+	image, err := st.SaveChatAttachment(p.ID, "before.png", "iVBORw0KGgo=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := UpdateTicketInput{
+		Title: task.Title, Status: StatusTodo, Importance: task.Importance, Urgency: task.Urgency,
+		Description: task.Description, Images: []ChatAttachment{image},
+	}
+	if _, err := st.UpdateTicket(task.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	edit.Status, edit.Images = StatusInProgress, nil
+	updated, err := st.UpdateTicket(task.ID, edit)
+	if err != nil || len(updated.Images) != 1 || updated.Images[0] != image {
+		t.Fatalf("status edit lost the image: %+v, %v", updated, err)
+	}
+	chat, err := st.CreateChat(p.ID, "Review", "claude", "opus", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddChatTicket(chat.ID, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := st.ListChatTickets(chat.ID)
+	if err != nil || len(linked) != 1 || len(linked[0].Images) != 1 || linked[0].Images[0] != image {
+		t.Fatalf("linked task: %+v, %v", linked, err)
+	}
+	edit.Images = []ChatAttachment{}
+	cleared, err := st.UpdateTicket(task.ID, edit)
+	if err != nil || len(cleared.Images) != 0 || cleared.Description != task.Description {
+		t.Fatalf("clear task images: %+v, %v", cleared, err)
+	}
+
+	table, err := st.SaveChatAttachment(p.ID, "data.csv", "YQ==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := image
+	foreign.URL = "/chat-assets/other/" + image.FileName
+	for _, invalid := range []ChatAttachment{table, foreign} {
+		in.Images = []ChatAttachment{invalid}
+		if _, err := st.CreateTicket(in); err == nil {
+			t.Fatalf("accepted invalid image: %+v", invalid)
+		}
+	}
+}
+
 func TestTabularAttachmentsAndReadProjectTable(t *testing.T) {
 	st := openTestStore(t)
 	projDir := t.TempDir()
@@ -156,5 +228,42 @@ func TestTabularAttachmentsAndReadProjectTable(t *testing.T) {
 	}
 	if _, err := st.ReadProjectTable(proj.ID, "", "../escape.tsv"); err == nil {
 		t.Fatalf("expected path escape error")
+	}
+}
+
+func TestEnsureChatAttachmentsForProjectCopiesCrossProject(t *testing.T) {
+	st := openTestStore(t)
+	projA, err := st.CreateProject(CreateProjectInput{Name: "ProjA", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject A: %v", err)
+	}
+	projB, err := st.CreateProject(CreateProjectInput{Name: "ProjB", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateProject B: %v", err)
+	}
+
+	tinyPNG := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3})
+	att, err := st.SaveChatAttachment(projA.ID, "carry.png", "data:image/png;base64,"+tinyPNG)
+	if err != nil {
+		t.Fatalf("SaveChatAttachment: %v", err)
+	}
+
+	adopted := EnsureChatAttachmentsForProject(st, projB.ID, []ChatAttachment{att})
+	if len(adopted) != 1 {
+		t.Fatalf("expected 1 adopted attachment, got %d", len(adopted))
+	}
+	expectedPrefix := "/chat-assets/" + projB.ID + "/"
+	if !strings.HasPrefix(adopted[0].URL, expectedPrefix) {
+		t.Fatalf("expected URL rewritten to project B (%q), got %q", expectedPrefix, adopted[0].URL)
+	}
+	dstPath, err := st.ResolveChatAttachmentPath(projB.ID, adopted[0].FileName)
+	if err != nil {
+		t.Fatalf("expected copied file under project B: %v", err)
+	}
+	srcPath, _ := st.ResolveChatAttachmentPath(projA.ID, att.FileName)
+	srcBytes, _ := os.ReadFile(srcPath)
+	dstBytes, _ := os.ReadFile(dstPath)
+	if !bytes.Equal(srcBytes, dstBytes) {
+		t.Fatalf("copied attachment bytes mismatch")
 	}
 }

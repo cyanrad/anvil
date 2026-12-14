@@ -16,6 +16,7 @@ const stripTags = (html: string): string =>
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
     .replace(/&amp;/g, '&');
 
 // 1. splitHighlightedHtmlLines balances nested spans across newlines.
@@ -103,6 +104,76 @@ const stripTags = (html: string): string =>
   ok(stripTags(out[1]) === lines[1].content, 'del line visible text preserved');
   ok(stripTags(out[2]) === lines[2].content, 'add line visible text preserved');
   ok(out[4] === '\\ No newline at end of file', 'meta line escaped cleanly');
+}
+
+const checkSource = (path: string, source: string, ...tokens: string[]): string[] => {
+  const rows = highlightCodeLines(source, path);
+  ok(rows.map(stripTags).join('\n') === source, `${path} preserves visible source and line breaks`);
+  for (const row of rows) {
+    ok((row.match(/<span /g)?.length ?? 0) === (row.match(/<\/span>/g)?.length ?? 0), `${path} balanced row`);
+  }
+  for (const token of tokens) ok(rows.some(row => row.includes(token)), `${path} highlights ${token}`);
+  return rows;
+};
+
+// Components mix several languages, often in a single line or expression.
+{
+  const rows = checkSource('Counter.svelte', [
+    '<script lang="ts">',
+    '  let count: number = $state(1);',
+    '</script>',
+    '{#if count > 0}',
+    '  <button class:active={count > 1} onclick={() => { count += 1 }}>{count}</button>',
+    '{:else}',
+    "  {@render empty('}')}",
+    '{/if}',
+    '<style lang="scss">',
+    '  .active { color: #123; }',
+    '</style>',
+  ].join('\n'), 'hljs-template-variable', 'hljs-selector-class', 'hljs-attribute');
+  ok(rows[1].includes('hljs-built_in">$state') && rows[1].includes('hljs-keyword">let'), 'Svelte TS and runes');
+  ok(rows[3].includes('hljs-keyword">{#if') && rows[7].includes('hljs-keyword">{/if'), 'Svelte control flow');
+  ok(rows[4].includes('hljs-attr">class:active') && rows[4].includes('hljs-name">button'), 'Svelte markup');
+  checkSource('model.svelte.ts', 'export const value = $derived(a + b);', 'hljs-built_in">$derived');
+  checkSource('Page.vue', '<template><p v-if="ok">{{ user.name }}</p></template>\n<script setup lang="ts">const ok = true</script>',
+    'hljs-template-variable', 'hljs-attr">v-if', 'hljs-keyword">const');
+  checkSource('View.astro', '---\nconst props = Astro.props;\n---\n<h2>{props.name}</h2>', 'hljs-keyword', 'hljs-name', 'hljs-template-variable');
+  checkSource('x.component.html', '<div *ngIf="show">{{ title }}</div>', 'hljs-attr', 'hljs-template-variable');
+  checkSource('Card.tsx', '<Card style={{ color: "red" }} text={"}"} />', 'hljs-name">Card', 'hljs-string', 'hljs-template-variable');
+  checkSource('Home.jsx', 'return <div className="hero">Hello</div>', 'hljs-keyword', 'hljs-name');
+  checkSource('welcome.blade.php', '@if($ok)<p>{{ $value }}</p>@endif', 'hljs-keyword', 'hljs-variable');
+  checkSource('view.ejs', '<p><%= user.name %></p>', 'hljs-property');
+  checkSource('index.razor', '@code { int counter = 0; }', 'hljs-number');
+  checkSource('main.tf', 'resource "server" "test" { count = 1 }', 'hljs-keyword', 'hljs-attr');
+  checkSource('schema.prisma', 'model User {\n  id Int @id\n}', 'hljs-keyword', 'hljs-type', 'hljs-meta');
+  checkSource('bin/task', '#!/usr/bin/env python3\ndef test(): pass', 'hljs-keyword');
+}
+
+// Fragments start mid-block, including renamed files with different old/new syntax.
+{
+  checkSource('App.svelte', '  let total = $state(2);', 'hljs-keyword', 'hljs-built_in');
+  checkSource('App.svelte', '  button { display: flex; }', 'hljs-selector-tag', 'hljs-attribute');
+  checkSource('App.svelte', '  class:active={i === 1}', 'hljs-template-variable');
+  checkSource('App.vue', '  color: #fff;\n  margin: 2px;', 'hljs-attribute', 'hljs-number');
+  checkSource('App.svelte', 'const a = 1;\n</script>\n{#if a}<h1>{a}</h1>{/if}', 'hljs-keyword">const', 'hljs-name', 'hljs-template-variable');
+  const lines = [
+    { kind: 'del', content: '  let total = $state(1);' },
+    { kind: 'add', content: '  let total = $state(2);' },
+  ];
+  const result = highlightHunkLines(lines, 'App.svelte');
+  for (const [i, line] of lines.entries()) {
+    ok(stripTags(result[i]) === line.content, 'component word marks preserve code');
+    ok(result[i].includes('hljs-built_in') && result[i].includes(`diff-word-${line.kind}`), 'runes and word marks');
+  }
+  const renamed = highlightHunkLines([
+    { kind: 'del', content: 'def test(): pass' },
+    { kind: 'add', content: '<Widget />' },
+  ], 'Widget.svelte', 'old.py');
+  ok(renamed[0].includes('hljs-keyword">def') && renamed[1].includes('hljs-name">Widget'), 'renamed file uses both paths');
+  const html = checkSource('App.svelte', '<img src="x" onerror={danger()} />\n{"<&>"}');
+  ok(!html.join('').includes('<img'), 'component markup is escaped');
+  const oversized = checkSource('Big.svelte', '<script>' + 'x'.repeat(200_000));
+  ok(oversized[0].startsWith('&lt;script&gt;'), 'oversized input uses escaped fallback');
 }
 
 console.log('codeHighlight tests passed');

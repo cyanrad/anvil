@@ -25,6 +25,7 @@ const usageCacheTTL = 60 * time.Second
 // For Claude and Gemini, DualRing is true with a 5-hour session outer ring and weekly limit inner ring.
 // For Cursor, DualRing is false with a single overall billing-period usage ring.
 type ProviderUsage struct {
+	weeklyOnly      bool // Missing 5h window is distinct from a fresh session at 0%.
 	ProviderID      string  `json:"providerId"`
 	Available       bool    `json:"available"`
 	DualRing        bool    `json:"dualRing"`
@@ -207,13 +208,14 @@ func parseGeminiUsageJSON(raw []byte) ProviderUsage {
 		}
 	}
 
-	var sawBucket bool
+	var sawBucket, sawSession bool
 	for _, b := range chosen.Buckets {
 		usedPct := clampPct((1.0 - b.RemainingFraction) * 100.0)
 		win := strings.ToLower(strings.TrimSpace(b.Window))
 		bid := strings.ToLower(strings.TrimSpace(b.ID))
 		switch {
 		case win == "5h" || strings.Contains(bid, "5h"):
+			sawSession = true
 			u.SessionUsedPct = usedPct
 			u.SessionResetsAt = strings.TrimSpace(b.ResetTime)
 			sawBucket = true
@@ -227,6 +229,7 @@ func parseGeminiUsageJSON(raw []byte) ProviderUsage {
 		u.Error = "no 5h or weekly buckets in agy usage response"
 		return u
 	}
+	u.weeklyOnly = !sawSession
 	u.Available = true
 	return u
 }
@@ -378,6 +381,7 @@ func parseClaudeUsageJSON(raw []byte) ProviderUsage {
 		u.Error = "no usage windows in claude response"
 		return u
 	}
+	u.weeklyOnly = !sawSession
 	u.Available = true
 	return u
 }

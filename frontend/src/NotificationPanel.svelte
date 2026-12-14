@@ -1,4 +1,5 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import { onMount } from 'svelte';
   import {
     isActionableNotification,
@@ -88,14 +89,13 @@
       {/if}
     </div>
     {#if hasPassive}
-      <button
-        type="button"
-        class="clear-btn"
+      <IconButton
+        compact
+        icon="clear"
+        label="Clear notifications that need no action"
         tabindex={open ? 0 : -1}
         onclick={onClearPassive}
-      >
-        CLEAR
-      </button>
+      />
     {/if}
   </header>
 
@@ -280,26 +280,6 @@
     font-size: 10px;
     letter-spacing: 0.08em;
     color: #52525b;
-  }
-
-  .clear-btn {
-    padding: 3px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: #141417;
-    font: inherit;
-    font-size: 9.5px;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    color: #71717a;
-    cursor: pointer;
-    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
-  }
-
-  .clear-btn:hover {
-    border-color: rgba(255, 255, 255, 0.18);
-    background: #1c1c21;
-    color: #e4e4e7;
   }
 
   .panel-body {

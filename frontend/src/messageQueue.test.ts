@@ -2,6 +2,7 @@ import type { EffortLevel } from '../bindings/steel/internal/agent/models.js';
 import {
   dequeueNext,
   enqueueMessage,
+  moveQueued,
   removeQueued,
   type QueuedMessage,
 } from './messageQueue.ts';
@@ -28,6 +29,17 @@ q = enqueueMessage(q, mk('q1', 'first'));
 q = enqueueMessage(q, mk('q2', 'second'));
 q = enqueueMessage(q, mk('q3', 'third'));
 eq(q.map((m) => m.id), ['q1', 'q2', 'q3'], 'FIFO enqueue order');
+
+const earlier = moveQueued(q, 'q2', -1);
+eq(dequeueNext(earlier).next === q[1], true, 'promoted item dispatches next with metadata intact');
+eq(earlier.map((m) => m.id), ['q2', 'q1', 'q3'], 'move up one slot');
+eq(moveQueued(earlier, 'q1', 1).map((m) => m.id), ['q2', 'q3', 'q1'], 'move down one slot');
+eq(q.map((m) => m.id), ['q1', 'q2', 'q3'], 'moves preserve input');
+eq(moveQueued(q, 'q1', -1) === q, true, 'cannot move above first');
+eq(moveQueued(q, 'q3', 1) === q, true, 'cannot move below last');
+eq(moveQueued(q, 'missing', 1) === q, true, 'ignore already dispatched message');
+const single = q.slice(0, 1);
+eq(moveQueued(single, 'q1', 1) === single, true, 'single message cannot move');
 
 // Early-send / remove pulls a specific item out while keeping remaining order intact.
 const early = removeQueued(q, 'q2');
