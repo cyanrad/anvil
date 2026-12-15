@@ -9,15 +9,19 @@ import (
 	"steel/internal/agent"
 	"steel/internal/appdir"
 	"steel/internal/git"
+	"steel/internal/shellenv"
 	"steel/internal/store"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// Embed the production Vite bundle directly into the Windows executable.
+// Embed the production Vite bundle directly into the app binary.
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	// Must run before any CLI lookup so Finder-launched macOS builds can find claude, codex, git, and gh.
+	shellenv.ImportLoginPath()
+
 	paths, err := appdir.Init()
 	if err != nil {
 		log.Fatalf("initialize steel home: %v", err)

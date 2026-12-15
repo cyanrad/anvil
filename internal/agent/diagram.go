@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"steel/internal/store"
@@ -327,7 +326,7 @@ func inspectArchitecture(ctx context.Context, model titleModel, dir, prompt stri
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = dir
 		cmd.Stdin = strings.NewReader(prompt)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+		configureChildProcess(cmd)
 		cmd.WaitDelay = 2 * time.Second
 		cmd.Cancel = func() error {
 			killProcessTree(cmd.Process.Pid)
@@ -353,7 +352,7 @@ func inspectArchitecture(ctx context.Context, model titleModel, dir, prompt stri
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	configureChildProcess(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Cancel = func() error {
 		killProcessTree(cmd.Process.Pid)

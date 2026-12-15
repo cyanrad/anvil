@@ -2,11 +2,20 @@ version: '3'
 
 vars:
   APP_NAME: "steel"
+  PRODUCT_NAME: "Steel"
   BIN_DIR: "build/bin"
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
 
 tasks:
   build:
+    summary: Builds the application for the host OS (Windows or macOS)
+    cmds:
+      - task: 'build:{{OS}}'
+        vars:
+          DEV:
+            ref: .DEV
+
+  build:windows:
     summary: Builds the Windows application
     deps:
       - generate:icons
@@ -31,10 +40,97 @@ tasks:
       CGO_ENABLED: "0"
       GOARCH: '{{ARCH}}'
 
+  build:darwin:
+    summary: Builds the macOS application for the host architecture as an ad-hoc signed .app bundle
+    preconditions:
+      - sh: '[ "{{OS}}" = "darwin" ]'
+        msg: "macOS builds need a Mac: the WebKit backend uses cgo and the bundle is signed with codesign."
+    # Prerequisites run as cmds rather than deps so the precondition is checked before any work starts.
+    cmds:
+      - task: generate:icons
+      - task: build:frontend
+        vars:
+          BUILD_FLAGS:
+            ref: .BUILD_FLAGS
+          DEV:
+            ref: .DEV
+      - task: compile:darwin
+        vars:
+          BUILD_FLAGS:
+            ref: .BUILD_FLAGS
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}'
+      - task: bundle:darwin
+        vars:
+          BINARY: '{{.BIN_DIR}}/{{.APP_NAME}}'
+          # Dev bundles stay in build/bin (where `wails3 task run` launches them); release bundles go to build/release.
+          BUNDLE: '{{if eq .DEV "true"}}{{.BIN_DIR}}/{{.PRODUCT_NAME}}.dev.app{{else}}build/release/{{.PRODUCT_NAME}}.app{{end}}'
+    vars:
+      BUILD_FLAGS: '{{if eq .DEV "true"}}-buildvcs=false -gcflags=all="-l"{{else}}-tags production -trimpath -buildvcs=false -ldflags="-w -s"{{end}}'
+
+  package:darwin:
+    summary: Builds a universal (arm64 + amd64) Steel.app and zips it to build/release/steel-macos-universal.zip
+    preconditions:
+      - sh: '[ "{{OS}}" = "darwin" ]'
+        msg: "macOS builds need a Mac: the WebKit backend uses cgo and the bundle is signed with codesign."
+    cmds:
+      - task: generate:icons
+      - task: build:frontend
+        vars:
+          BUILD_FLAGS:
+            ref: .BUILD_FLAGS
+      - task: compile:darwin
+        vars:
+          ARCH: arm64
+          BUILD_FLAGS:
+            ref: .BUILD_FLAGS
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-arm64'
+      - task: compile:darwin
+        vars:
+          ARCH: amd64
+          BUILD_FLAGS:
+            ref: .BUILD_FLAGS
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-amd64'
+      - lipo -create -output "{{.BIN_DIR}}/{{.APP_NAME}}-universal" "{{.BIN_DIR}}/{{.APP_NAME}}-arm64" "{{.BIN_DIR}}/{{.APP_NAME}}-amd64"
+      - task: bundle:darwin
+        vars:
+          BINARY: '{{.BIN_DIR}}/{{.APP_NAME}}-universal'
+          BUNDLE: 'build/release/{{.PRODUCT_NAME}}.app'
+      - rm -f "build/release/{{.APP_NAME}}-macos-universal.zip"
+      # ditto keeps the bundle's symlinks, extended attributes, and code signature intact inside the zip.
+      - ditto -c -k --sequesterRsrc --keepParent "build/release/{{.PRODUCT_NAME}}.app" "build/release/{{.APP_NAME}}-macos-universal.zip"
+    vars:
+      BUILD_FLAGS: '-tags production -trimpath -buildvcs=false -ldflags="-w -s"'
+
+  compile:darwin:
+    internal: true
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - go build {{.BUILD_FLAGS}} -o "{{.OUTPUT}}"
+    env:
+      GOOS: darwin
+      GOARCH: '{{.ARCH | default ARCH}}'
+      CGO_ENABLED: "1"
+      CGO_CFLAGS: "-mmacosx-version-min=12.0"
+      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+  bundle:darwin:
+    internal: true
+    cmds:
+      - test -n "{{.BUNDLE}}" && rm -rf -- "{{.BUNDLE}}"
+      - mkdir -p "{{.BUNDLE}}/Contents/MacOS" "{{.BUNDLE}}/Contents/Resources"
+      - cp build/darwin/Info.plist "{{.BUNDLE}}/Contents/Info.plist"
+      - cp build/darwin/icons.icns "{{.BUNDLE}}/Contents/Resources/icons.icns"
+      - cp "{{.BINARY}}" "{{.BUNDLE}}/Contents/MacOS/{{.APP_NAME}}"
+      # Ad-hoc signature: required for Apple Silicon to launch the app; not a Developer ID / notarized signature.
+      - xattr -cr "{{.BUNDLE}}"
+      - codesign --force --deep --sign - "{{.BUNDLE}}"
+      - codesign --verify --deep --strict "{{.BUNDLE}}"
+
   run:
     summary: Runs the built application
     cmds:
-      - '{{.BIN_DIR}}/{{.APP_NAME}}.exe'
+      - '{{if eq OS "darwin"}}"{{.BIN_DIR}}/{{.PRODUCT_NAME}}.dev.app/Contents/MacOS/{{.APP_NAME}}"{{else}}"{{.BIN_DIR}}/{{.APP_NAME}}.exe"{{end}}'
 
   dev:
     summary: Runs the application in development mode
@@ -103,8 +199,9 @@ tasks:
       - appicon.png
     generates:
       - windows/icon.ico
+      - darwin/icons.icns
     cmds:
-      - wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico -macfilename=
+      - wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico -macfilename darwin/icons.icns
 
   generate:syso:
     internal: true

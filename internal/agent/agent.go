@@ -14,10 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"steel/internal/computer"
@@ -32,9 +30,6 @@ const interruptedRunError = "Interrupted: the app closed before this run finishe
 
 // checkpointInterval throttles how often streamed text and thinking deltas are written to the database.
 const checkpointInterval = 750 * time.Millisecond
-
-// createNoWindow prevents Windows from allocating a console window (which steals focus in GlazeWM).
-const createNoWindow = 0x08000000
 
 // EffortLevel matches the reasoning effort levels supported across providers.
 type EffortLevel string
@@ -729,11 +724,7 @@ func (r *Runner) StartProjectPrompt(
 		)
 	}
 	cmd.Env = env
-	// Suppress console allocation & window flash when launched from the Windows GUI binary.
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
+	configureChildProcess(cmd)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1106,19 +1097,6 @@ func (r *Runner) modelDisplayName(providerID, modelID string) string {
 		}
 	}
 	return modelID
-}
-
-// killProcessTree terminates a CLI process and any child processes on Windows so inherited stdout pipes close immediately.
-func killProcessTree(pid int) {
-	if pid <= 0 {
-		return
-	}
-	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
-	_ = kill.Run()
 }
 
 // CancelRun aborts an active streaming agent run.
@@ -2031,12 +2009,12 @@ func findProviderBinary(providerID string) (string, error) {
 			return path, nil
 		}
 		if home, err := os.UserHomeDir(); err == nil {
-			candidate := filepath.Join(home, ".local", "bin", "claude.exe")
+			candidate := filepath.Join(home, ".local", "bin", "claude"+exeSuffix)
 			if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
 				return candidate, nil
 			}
 		}
-		return "", errors.New("claude CLI not found on PATH or in ~/.local/bin/claude.exe")
+		return "", errors.New("claude CLI not found on PATH or in ~/.local/bin")
 	}
 	return findAgyBinary()
 }
@@ -2046,12 +2024,12 @@ func findAgyBinary() (string, error) {
 		return path, nil
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		candidate := filepath.Join(home, ".gemini", "bin", "agy.exe")
+		candidate := filepath.Join(home, ".gemini", "bin", "agy"+exeSuffix)
 		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
 			return candidate, nil
 		}
 	}
-	return "", errors.New("agy CLI not found on PATH or in ~/.gemini/bin/agy.exe")
+	return "", errors.New("agy CLI not found on PATH or in ~/.gemini/bin")
 }
 
 func newRunID() string {

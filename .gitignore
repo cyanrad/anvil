@@ -12,6 +12,7 @@ coverage.*
 build/bin/
 build/release/
 build/windows/icon.ico
+build/darwin/icons.icns
 
 # Frontend dependencies & generated files
 frontend/node_modules/

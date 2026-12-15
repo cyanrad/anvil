@@ -36,7 +36,7 @@ func findCodexCommand() (string, []string, error) {
 	}
 	if home != "" {
 		candidates = append(candidates,
-			filepath.Join(home, ".local", "bin", "codex.exe"),
+			filepath.Join(home, ".local", "bin", "codex"+exeSuffix),
 		)
 	}
 	for _, cand := range candidates {

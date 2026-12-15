@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -145,10 +144,7 @@ func fetchGeminiUsage() ProviderUsage {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, agyBin, "usage", "--json")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
+	configureChildProcess(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		base.Error = fmt.Sprintf("agy usage failed: %v", err)

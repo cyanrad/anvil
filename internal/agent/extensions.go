@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -193,10 +192,7 @@ func runHiddenCommand(timeout time.Duration, dir, bin string, args ...string) ([
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
-	}
+	configureChildProcess(cmd)
 	return cmd.CombinedOutput()
 }
 

@@ -13,16 +13,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"steel/internal/store"
 )
 
 const (
-	// createNoWindow prevents Windows from allocating a console window (which steals focus).
-	createNoWindow = 0x08000000
-
 	defaultGitTimeout    = 20 * time.Second
 	worktreeGitTimeout   = 90 * time.Second
 	networkGitTimeout    = 60 * time.Second
@@ -106,12 +102,7 @@ func runCommand(ctx context.Context, timeout time.Duration, dir, bin string, ext
 		env = append(env, extraEnv...)
 	}
 	cmd.Env = env
-	if runtime.GOOS == "windows" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: createNoWindow,
-		}
-	}
+	hideConsoleWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -328,10 +319,7 @@ func (s *Service) OpenExternalURL(rawURL string) error {
 	switch runtime.GOOS {
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", parsed.String())
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow:    true,
-			CreationFlags: createNoWindow,
-		}
+		hideConsoleWindow(cmd)
 	case "darwin":
 		cmd = exec.Command("open", parsed.String())
 	default:

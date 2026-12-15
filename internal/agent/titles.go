@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"steel/internal/store"
@@ -370,7 +369,7 @@ func execTitleAgent(ctx context.Context, model titleModel, prompt string) []byte
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Dir = dir
 		cmd.Stdin = strings.NewReader(prompt)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+		configureChildProcess(cmd)
 		cmd.WaitDelay = 2 * time.Second
 		cmd.Cancel = func() error {
 			killProcessTree(cmd.Process.Pid)
@@ -404,7 +403,7 @@ func execTitleAgent(ctx context.Context, model titleModel, prompt string) []byte
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	configureChildProcess(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Cancel = func() error {
 		killProcessTree(cmd.Process.Pid)
