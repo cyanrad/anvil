@@ -184,7 +184,9 @@ jobs:
             $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"
           }
-          $lines | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+          # LF line endings so `shasum -c` / `sha256sum -c` work on macOS and Linux.
+          $sumsPath = Join-Path (Get-Location) "dist/SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumsPath, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
           Get-Content dist/SHA256SUMS.txt
 
       - name: Create or update GitHub Release
