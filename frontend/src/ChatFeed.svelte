@@ -41,6 +41,7 @@
   } from './checklistState.js';
   import FindBar from './FindBar.svelte';
   import GeneratedImage from './GeneratedImage.svelte';
+  import ModelViewer from './ModelViewer.svelte';
   import { renderMarkdown } from './markdown.js';
   import { splitUserTicketMentions } from './promptSerialize.js';
   import QuestionCard from './QuestionCard.svelte';
@@ -1134,7 +1135,7 @@
         {@const visibleParts = getVisibleParts(msg)}
         {@const { bodyParts, checklistParts } = partitionChecklistParts(visibleParts)}
         {@const displayItems = groupDisplayParts(bodyParts, Boolean(msg.streaming))}
-        {@const images = msg.attachments ?? []}
+        {@const previews = msg.attachments ?? []}
         {@const waitingForImage = msg.streaming && msg.generatingImage}
         <article
           class="msg-assistant"
@@ -1505,8 +1506,14 @@
           {/each}
 
           <!-- Keep the same plate mounted as each pending slot receives its image. -->
-          {#each waitingForImage ? [...images, undefined] : images as image, slot (slot)}
-            <GeneratedImage {image} {onPreviewImage} />
+          {#each waitingForImage ? [...previews, undefined] : previews as preview, slot (slot)}
+            {#if preview?.mimeType?.startsWith('model/')}
+              {#key preview.id}
+                <ModelViewer model={preview} />
+              {/key}
+            {:else}
+              <GeneratedImage image={preview} {onPreviewImage} />
+            {/if}
           {/each}
           {#if msg.streaming && !waitingForImage}
             <div class="stream-dots" role="status" aria-label="Agent running">

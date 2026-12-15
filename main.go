@@ -63,6 +63,10 @@ func main() {
 						parts := strings.SplitN(rest, "/", 2)
 						if len(parts) == 2 {
 							if absPath, err := st.ResolveChatAttachmentPath(parts[0], parts[1]); err == nil {
+								if mime := store.ModelMIME(absPath); mime != "" {
+									w.Header().Set("Content-Type", mime)
+									w.Header().Set("X-Content-Type-Options", "nosniff")
+								}
 								w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 								http.ServeFile(w, req, absPath)
 								return

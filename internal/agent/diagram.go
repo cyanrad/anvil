@@ -305,6 +305,43 @@ func inspectArchitecture(ctx context.Context, model titleModel, dir, prompt stri
 	if err != nil {
 		return "", err
 	}
+	if model.provider == "openai" {
+		tmpDir, err := os.MkdirTemp("", "cardivore-diagram-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(tmpDir)
+		outFile := filepath.Join(tmpDir, "last.txt")
+		args = append(args,
+			"exec",
+			"--ephemeral",
+			"--skip-git-repo-check",
+			"--sandbox", "read-only",
+			"--model", model.model,
+			"-o", outFile,
+		)
+		if model.effort != "" {
+			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", string(model.effort)))
+		}
+		args = append(args, "-")
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader(prompt)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+		cmd.WaitDelay = 2 * time.Second
+		cmd.Cancel = func() error {
+			killProcessTree(cmd.Process.Pid)
+			return cmd.Process.Kill()
+		}
+		stdout, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("%s architecture inspection failed: %w", model.provider, err)
+		}
+		if raw, readErr := os.ReadFile(outFile); readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+			return strings.TrimSpace(string(raw)), nil
+		}
+		return strings.TrimSpace(string(stdout)), nil
+	}
 	args = append(args, "-p", prompt, "--model", model.model, "--output-format", "json")
 	switch model.provider {
 	case "claude":

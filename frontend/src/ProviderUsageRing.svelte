@@ -15,7 +15,7 @@
     onRefresh?: () => void;
   } = $props();
 
-  const isDual = $derived(usage ? usage.dualRing : providerId === 'gemini' || providerId === 'claude');
+  const isDual = $derived(usage ? usage.dualRing : providerId === 'gemini' || providerId === 'claude' || providerId === 'openai');
   const available = $derived(Boolean(usage?.available));
   const pLabel = $derived(providerMeta(providerId, providerId).label);
 

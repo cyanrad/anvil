@@ -26,8 +26,12 @@ const makeTool = (id: string, stepIndex: number, name: string, status: 'running'
   eq(normalizeToolMeta('view_file'), { key: 'read', singular: 'Read', plural: 'Reads' }, 'Gemini view_file');
   eq(normalizeToolMeta('read'), { key: 'read', singular: 'Read', plural: 'Reads' }, 'Cursor read');
   eq(normalizeToolMeta('StrReplace'), { key: 'edit', singular: 'Edit', plural: 'Edits' }, 'StrReplace');
+  eq(normalizeToolMeta('apply_patch'), { key: 'edit', singular: 'Edit', plural: 'Edits' }, 'Codex apply_patch');
+  eq(normalizeToolMeta('file_change'), { key: 'edit', singular: 'Edit', plural: 'Edits' }, 'Codex file_change');
   eq(normalizeToolMeta('Bash'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Bash');
   eq(normalizeToolMeta('run_command'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Gemini run_command');
+  eq(normalizeToolMeta('command_execution'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Codex command_execution');
+  eq(normalizeToolMeta('exec_command'), { key: 'command', singular: 'Command', plural: 'Commands' }, 'Codex exec_command');
   eq(normalizeToolMeta('webSearch').plural, 'Web Searches', 'multi-word plural');
   eq(normalizeToolMeta('find-by-name').singular, 'File Lookup', 'multi-word singular');
   eq(normalizeToolMeta(undefined).singular, 'Tool', 'fallback category');

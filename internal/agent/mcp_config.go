@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -18,7 +20,19 @@ var (
 	agyComputerRuns = map[string]struct{}{}
 	agyConfigPathFn = defaultAgyMCPConfigPath
 	agyHooksPathFn  = defaultAgyHooksConfigPath
+
+	codexHooksMu     sync.Mutex
+	codexActiveRuns  = map[string]struct{}{}
+	codexHooksPathFn = defaultCodexHooksConfigPath
 )
+
+func defaultCodexHooksConfigPath() (string, error) {
+	dir := codexHomeDir()
+	if dir == "" {
+		return "", fmt.Errorf("resolve codex home dir")
+	}
+	return filepath.Join(dir, "hooks.json"), nil
+}
 
 func defaultAgyMCPConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -214,7 +228,7 @@ function formatProviderOutput(res) {
       emit(extra ? { additional_context: extra } : {});
       return;
     }
-    if (provider === "claude" && extra && phase === "post") {
+    if ((provider === "claude" || provider === "openai") && extra && phase === "post") {
       emit({
         hookSpecificOutput: {
           hookEventName: "PostToolUse",
@@ -346,6 +360,25 @@ func prepareProviderMCPWithComputer(dataDir, providerID, bridgeURL, projectID, r
 	hookScriptPath, _ := ensureHookScript(mcpDir)
 
 	switch providerID {
+	case "openai":
+		extraArgs := []string{
+			"-c", fmt.Sprintf("mcp_servers.%s.url=%s", mcpServerName, strconv.Quote(mcpURL)),
+		}
+		headerKeys := make([]string, 0, len(headers))
+		for k := range headers {
+			headerKeys = append(headerKeys, k)
+		}
+		sort.Strings(headerKeys)
+		for _, k := range headerKeys {
+			extraArgs = append(extraArgs, "-c", fmt.Sprintf("mcp_servers.%s.http_headers.%s=%s", mcpServerName, k, strconv.Quote(headers[k])))
+		}
+		if hookScriptPath != "" {
+			_ = registerCodexHooks(runID, hookScriptPath)
+		}
+		return extraArgs, func() {
+			unregisterCodexHooks(runID)
+		}, nil
+
 	case "claude":
 		if err := os.MkdirAll(mcpDir, 0o755); err != nil {
 			return nil, func() {}, fmt.Errorf("create mcp dir: %w", err)
@@ -616,6 +649,9 @@ func cleanupAllAgyMCPServers() {
 	agyMCPMu.Lock()
 	defer agyMCPMu.Unlock()
 
+	if len(agyActiveRuns) == 0 && len(agyComputerRuns) == 0 {
+		return
+	}
 	clear(agyActiveRuns)
 	clear(agyComputerRuns)
 	removeAgyMCPServerKeyLocked(mcpServerName)
@@ -662,6 +698,163 @@ func removeAgyHooksLocked() {
 		return
 	}
 	_ = writeJSONFileAtomic(hooksPath, root)
+}
+
+const codexSteelHookMatcher = "Bash|Shell|exec_command|shell_command|apply_patch|FileSystemWrite|Write|Edit"
+
+func registerCodexHooks(runID, hookScriptPath string) error {
+	codexHooksMu.Lock()
+	defer codexHooksMu.Unlock()
+
+	hooksPath, err := codexHooksPathFn()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+		return err
+	}
+
+	root := readJSONObject(hooksPath)
+	hooksObj, _ := root["hooks"].(map[string]any)
+	if hooksObj == nil {
+		hooksObj = map[string]any{}
+	}
+
+	preEntries := filterOutSteelCodexHooks(hooksObj["PreToolUse"])
+	preEntries = append(preEntries, map[string]any{
+		"matcher": codexSteelHookMatcher,
+		"hooks": []map[string]any{
+			{
+				"type":    "command",
+				"command": hookCommand(hookScriptPath, "pre", "openai"),
+				"timeout": 70,
+			},
+		},
+	})
+	hooksObj["PreToolUse"] = preEntries
+
+	postEntries := filterOutSteelCodexHooks(hooksObj["PostToolUse"])
+	postEntries = append(postEntries, map[string]any{
+		"matcher": codexSteelHookMatcher,
+		"hooks": []map[string]any{
+			{
+				"type":    "command",
+				"command": hookCommand(hookScriptPath, "post", "openai"),
+				"timeout": 15,
+			},
+		},
+	})
+	hooksObj["PostToolUse"] = postEntries
+
+	root["hooks"] = hooksObj
+	if err := writeJSONFileAtomic(hooksPath, root); err != nil {
+		return err
+	}
+	codexActiveRuns[runID] = struct{}{}
+	return nil
+}
+
+func unregisterCodexHooks(runID string) {
+	codexHooksMu.Lock()
+	defer codexHooksMu.Unlock()
+
+	delete(codexActiveRuns, runID)
+	if len(codexActiveRuns) > 0 {
+		return
+	}
+	removeCodexHooksLocked()
+}
+
+func cleanupAllCodexHooks() {
+	codexHooksMu.Lock()
+	defer codexHooksMu.Unlock()
+
+	if len(codexActiveRuns) == 0 {
+		return
+	}
+	clear(codexActiveRuns)
+	removeCodexHooksLocked()
+}
+
+func removeCodexHooksLocked() {
+	hooksPath, err := codexHooksPathFn()
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(hooksPath); err != nil {
+		return
+	}
+	root := readJSONObject(hooksPath)
+	hooksObj, ok := root["hooks"].(map[string]any)
+	if !ok {
+		return
+	}
+	changed := false
+	for _, eventName := range []string{"PreToolUse", "PostToolUse"} {
+		raw, exists := hooksObj[eventName]
+		if !exists {
+			continue
+		}
+		orig, _ := raw.([]any)
+		filtered := filterOutSteelCodexHooks(raw)
+		if len(filtered) != len(orig) {
+			changed = true
+		}
+		if len(filtered) == 0 {
+			delete(hooksObj, eventName)
+		} else {
+			hooksObj[eventName] = filtered
+		}
+	}
+	if !changed {
+		return
+	}
+	if len(hooksObj) == 0 {
+		delete(root, "hooks")
+	} else {
+		root["hooks"] = hooksObj
+	}
+	if len(root) == 0 {
+		_ = os.Remove(hooksPath)
+		return
+	}
+	_ = writeJSONFileAtomic(hooksPath, root)
+}
+
+func filterOutSteelCodexHooks(raw any) []any {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(arr))
+	for _, entry := range arr {
+		if isSteelCodexHookEntry(entry) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func isSteelCodexHookEntry(entry any) bool {
+	m, ok := entry.(map[string]any)
+	if !ok {
+		return false
+	}
+	hooks, ok := m["hooks"].([]any)
+	if !ok {
+		return false
+	}
+	for _, h := range hooks {
+		hm, ok := h.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cmd, ok := hm["command"].(string); ok && strings.Contains(cmd, "steel-hook.mjs") {
+			return true
+		}
+	}
+	return false
 }
 
 func readJSONObject(path string) map[string]any {

@@ -21,7 +21,7 @@ func PromptRequestsComputerUse(prompt string) bool {
 
 func buildComputerUsePromptPrefix(providerID string) string {
 	server := mcpServerName
-	if providerID != "claude" && providerID != "cursor" {
+	if providerID != "claude" && providerID != "cursor" && providerID != "openai" {
 		server = mcpComputerServerName
 	}
 	var b strings.Builder

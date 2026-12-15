@@ -25,10 +25,10 @@ category('read', 'Read', 'Reads', [
   'read', 'read_file', 'view_file', 'view_file_outline', 'view_code_item', 'read_notebook',
 ]);
 category('edit', 'Edit', 'Edits', [
-  'edit', 'multi_edit', 'str_replace', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'notebook_edit',
+  'edit', 'multi_edit', 'str_replace', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'notebook_edit', 'apply_patch', 'file_change',
 ]);
 category('write', 'Write', 'Writes', ['write', 'write_file', 'write_to_file', 'create_file']);
-category('command', 'Command', 'Commands', ['bash', 'shell', 'run_command', 'execute_command', 'terminal']);
+category('command', 'Command', 'Commands', ['bash', 'shell', 'run_command', 'execute_command', 'terminal', 'command_execution', 'exec_command', 'shell_command']);
 category('search', 'Search', 'Searches', ['grep', 'grep_search', 'ripgrep', 'search', 'semsearch', 'codebase_search']);
 category('lookup', 'File Lookup', 'File Lookups', ['glob', 'find_by_name', 'find_files', 'list_dir', 'ls', 'list_files']);
 category('delete', 'Delete', 'Deletes', ['delete', 'delete_file', 'remove_file']);

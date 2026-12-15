@@ -56,6 +56,8 @@ func defaultFetchProviderUsage(id string) ProviderUsage {
 		return fetchClaudeUsage()
 	case "cursor":
 		return fetchCursorUsage()
+	case "openai":
+		return fetchOpenAIUsage()
 	default:
 		return fetchGeminiUsage()
 	}
@@ -571,4 +573,131 @@ func parseUnixMillisField(raw json.RawMessage) string {
 		return ""
 	}
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// --- OpenAI Codex (GET https://chatgpt.com/backend-api/wham/usage) ---
+
+func readCodexAuthTokens() (accessToken, accountID string, err error) {
+	dir := codexHomeDir()
+	if dir == "" {
+		return "", "", errors.New("could not resolve ~/.codex directory")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		return "", "", fmt.Errorf("read codex auth: %w", err)
+	}
+	var auth struct {
+		Tokens *struct {
+			AccessToken string `json:"access_token"`
+			AccountID   string `json:"account_id"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(raw, &auth); err != nil {
+		return "", "", fmt.Errorf("parse codex auth: %w", err)
+	}
+	if auth.Tokens == nil || strings.TrimSpace(auth.Tokens.AccessToken) == "" {
+		return "", "", errors.New("codex OAuth token not found in ~/.codex/auth.json; run codex login")
+	}
+	return strings.TrimSpace(auth.Tokens.AccessToken), strings.TrimSpace(auth.Tokens.AccountID), nil
+}
+
+func fetchOpenAIUsage() ProviderUsage {
+	base := ProviderUsage{ProviderID: "openai", DualRing: true}
+	token, accountID, err := readCodexAuthTokens()
+	if err != nil {
+		base.Error = err.Error()
+		return base
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://chatgpt.com/backend-api/wham/usage", nil)
+	if err != nil {
+		base.Error = err.Error()
+		return base
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", "codex-cli")
+	req.Header.Set("Accept", "application/json")
+	if accountID != "" {
+		req.Header.Set("ChatGPT-Account-Id", accountID)
+	}
+
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		base.Error = fmt.Sprintf("openai usage request failed: %v", err)
+		return base
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if err != nil {
+		base.Error = err.Error()
+		return base
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		base.Error = fmt.Sprintf("openai usage HTTP %d", resp.StatusCode)
+		return base
+	}
+	return parseOpenAIUsageJSON(body)
+}
+
+func parseOpenAIUsageJSON(raw []byte) ProviderUsage {
+	u := ProviderUsage{ProviderID: "openai", DualRing: true}
+
+	type codexWindow struct {
+		UsedPercent        *float64 `json:"used_percent"`
+		LimitWindowSeconds int64    `json:"limit_window_seconds"`
+		ResetAfterSeconds  int64    `json:"reset_after_seconds"`
+		ResetAt            int64    `json:"reset_at"`
+	}
+	var payload struct {
+		PlanType  string `json:"plan_type"`
+		RateLimit *struct {
+			PrimaryWindow   *codexWindow `json:"primary_window"`
+			SecondaryWindow *codexWindow `json:"secondary_window"`
+		} `json:"rate_limit"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		u.Error = "failed to parse openai usage JSON"
+		return u
+	}
+	if payload.RateLimit == nil {
+		u.Error = "no rate_limit data in openai usage response"
+		return u
+	}
+
+	formatReset := func(w *codexWindow) string {
+		if w == nil {
+			return ""
+		}
+		if w.ResetAt > 0 {
+			return time.Unix(w.ResetAt, 0).UTC().Format(time.RFC3339)
+		}
+		if w.ResetAfterSeconds > 0 {
+			return time.Now().UTC().Add(time.Duration(w.ResetAfterSeconds) * time.Second).Format(time.RFC3339)
+		}
+		return ""
+	}
+
+	var sawSession, sawWeekly bool
+	if w := payload.RateLimit.PrimaryWindow; w != nil && w.UsedPercent != nil {
+		u.SessionUsedPct = clampPct(*w.UsedPercent)
+		u.SessionResetsAt = formatReset(w)
+		sawSession = true
+	}
+	if w := payload.RateLimit.SecondaryWindow; w != nil && w.UsedPercent != nil {
+		u.WeeklyUsedPct = clampPct(*w.UsedPercent)
+		u.WeeklyResetsAt = formatReset(w)
+		sawWeekly = true
+	}
+
+	if !sawSession && !sawWeekly {
+		u.Error = "no usage windows in openai response"
+		return u
+	}
+	u.weeklyOnly = !sawSession
+	u.Available = true
+	return u
 }

@@ -14,7 +14,7 @@ import (
 )
 
 func TestImageGenerationCapabilities(t *testing.T) {
-	tools := map[string]string{"gemini": "image-generator", "cursor": "GenerateImage"}
+	tools := map[string]string{"gemini": "image-generator", "cursor": "GenerateImage", "openai": "image_gen"}
 	for _, p := range (&Runner{}).ListProviders() {
 		if p.SupportsImageGeneration != (tools[p.ID] != "") {
 			t.Errorf("unexpected image capability for %s: %v", p.ID, p.SupportsImageGeneration)

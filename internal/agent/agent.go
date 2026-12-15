@@ -45,6 +45,7 @@ const (
 	EffortHigh   EffortLevel = "high"
 	EffortXHigh  EffortLevel = "xhigh"
 	EffortMax    EffortLevel = "max"
+	EffortUltra  EffortLevel = "ultra"
 )
 
 // ModelOption describes one selectable model and the effort levels it supports.
@@ -297,6 +298,42 @@ func (r *Runner) ListProviders() []ProviderOption {
 				},
 			},
 		},
+		{
+			ID:   "openai",
+			Name: "OpenAI",
+			Models: []ModelOption{
+				{
+					ID:            "gpt-6.3-astra",
+					Name:          "GPT-6.3 Astra",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax, EffortUltra},
+					DefaultEffort: EffortHigh,
+				},
+				{
+					ID:            "gpt-6.2-sol",
+					Name:          "GPT-6.2 Sol",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax, EffortUltra},
+					DefaultEffort: EffortHigh,
+				},
+				{
+					ID:            "gpt-6.2-astra",
+					Name:          "GPT-6.2 Astra",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax, EffortUltra},
+					DefaultEffort: EffortHigh,
+				},
+				{
+					ID:            "gpt-6.1-terra",
+					Name:          "GPT-6.1 Terra",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax, EffortUltra},
+					DefaultEffort: EffortHigh,
+				},
+				{
+					ID:            "gpt-6-luna",
+					Name:          "GPT-6 Luna",
+					Efforts:       []EffortLevel{EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax},
+					DefaultEffort: EffortHigh,
+				},
+			},
+		},
 	}
 	for i := range providers {
 		providers[i].SupportsImageGeneration = nativeImageTools[providers[i].ID] != ""
@@ -348,7 +385,7 @@ func (r *Runner) ResolveCLIModel(providerID, modelID string, effort EffortLevel)
 			}
 			for _, e := range m.Efforts {
 				if e == effort {
-					if p.ID == "claude" {
+					if p.ID == "claude" || p.ID == "openai" {
 						return m.ID, nil
 					}
 					return fmt.Sprintf("gemini-4-%s-%s", m.ID, e), nil
@@ -586,7 +623,7 @@ func (r *Runner) StartProjectPrompt(
 		return StartedRun{}, err
 	}
 	imagePrefix := buildImageGenerationPromptPrefix(providerID, trimmed)
-	imageStarted := time.Now()
+	generationStarted := time.Now()
 	tools := runTools{providerID: providerID, computer: useComputer, image: imagePrefix != ""}
 	toolAccessPrefix := ""
 	if bridgeURL != "" {
@@ -595,6 +632,7 @@ func (r *Runner) StartProjectPrompt(
 	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, tickets, bridgeURL, runID, siblings...) +
 		computerPrefix +
 		imagePrefix +
+		modelPreviewInstructions +
 		toolAccessPrefix +
 		watch.instructions() +
 		buildGlobalAgentsPrefix(r.store.DataDir()) +
@@ -605,7 +643,12 @@ func (r *Runner) StartProjectPrompt(
 		userPromptBody
 
 	args := append([]string(nil), cliPrefixArgs...)
+	useStdinPrompt := false
 	switch providerID {
+	case "openai":
+		imagePaths := resolveImageAttachmentPaths(r.store, project.ID, attachments, tickets...)
+		args = append(args, buildCodexExecArgs(cliModel, effort, resumeConvID, attachmentsDir, computerDir, imagePaths, mcpArgs)...)
+		useStdinPrompt = true
 	case "cursor":
 		args = append(args,
 			"-p", effectivePrompt,
@@ -663,9 +706,13 @@ func (r *Runner) StartProjectPrompt(
 		}
 	}
 
+	runStarted := time.Now()
 	cmd := exec.CommandContext(runCtx, cliBin, args...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = effectiveWorkDir
+	if useStdinPrompt {
+		cmd.Stdin = strings.NewReader(effectivePrompt)
+	}
 	env := os.Environ()
 	if dataDir := r.store.DataDir(); dataDir != "" {
 		env = append(env, "STEEL_HOME="+dataDir)
@@ -693,7 +740,7 @@ func (r *Runner) StartProjectPrompt(
 		cleanupComputer()
 		cleanupMCP()
 		cancel()
-		return StartedRun{}, fmt.Errorf("open agy stdout: %w", err)
+		return StartedRun{}, fmt.Errorf("open %s stdout: %w", providerID, err)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -702,7 +749,7 @@ func (r *Runner) StartProjectPrompt(
 		cleanupComputer()
 		cleanupMCP()
 		cancel()
-		return StartedRun{}, fmt.Errorf("start agy: %w", err)
+		return StartedRun{}, fmt.Errorf("start %s: %w", providerID, err)
 	}
 
 	parts := newTimeline()
@@ -836,22 +883,20 @@ func (r *Runner) StartProjectPrompt(
 		var waitingForImage bool
 		startImages := func() {
 			if collector == nil {
-				collector = newImageCollector(providerID, effectiveWorkDir, imageStarted)
+				collector = newImageCollector(providerID, effectiveWorkDir, generationStarted)
 			}
 			if !waitingForImage {
 				waitingForImage = true
 				r.send(StreamEvent{RunID: runID, ChatID: activeChatID, Kind: "image_generation"})
 			}
 		}
-		publishImages := func(output string) {
-			if collector == nil || output == "" {
+		// Keep the existing preview event wire format. Each snapshot carries
+		// its MIME type so images and models can coexist on the same turn.
+		publishPreviews := func(previews []store.ChatAttachment) {
+			if len(previews) == 0 {
 				return
 			}
-			images := collector.collect(r.store, project.ID, output)
-			if len(images) == 0 {
-				return
-			}
-			generated = append(generated, images...)
+			generated = append(generated, previews...)
 			waitingForImage = false
 			data, _ := json.Marshal(generated)
 			runStateMu.Lock()
@@ -860,17 +905,29 @@ func (r *Runner) StartProjectPrompt(
 			checkpoint(true)
 			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, Kind: "image_generation", Images: generated})
 		}
+		publishImages := func(output string) {
+			if collector != nil && output != "" {
+				publishPreviews(collector.collect(r.store, project.ID, output))
+			}
+		}
 		if imagePrefix != "" {
 			startImages()
 		}
 
 		imageSteps := make(map[int]bool)
+		codexState := newCodexStreamState()
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
 				continue
 			}
-			events, isStreamJSON := parseProviderStreamLines(providerID, runID, line, &claudeMessageUUID)
+			var events []StreamEvent
+			var isStreamJSON bool
+			if providerID == "openai" {
+				events, isStreamJSON = parseCodexStreamLinesWithStatus(runID, line, codexState)
+			} else {
+				events, isStreamJSON = parseProviderStreamLines(providerID, runID, line, &claudeMessageUUID)
+			}
 			if len(events) == 0 {
 				if !isStreamJSON {
 					rawLines = append(rawLines, line)
@@ -958,6 +1015,9 @@ func (r *Runner) StartProjectPrompt(
 					sawResult = true
 					finalResponse = ev.Delta
 					finalDuration = ev.DurationSeconds
+					if finalDuration <= 0 {
+						finalDuration = time.Since(runStarted).Seconds()
+					}
 				case "error":
 					sawError = true
 					if msg := strings.TrimSpace(ev.Error); msg != "" {
@@ -980,11 +1040,12 @@ func (r *Runner) StartProjectPrompt(
 		ar.pid = 0
 		r.active[runID] = ar
 		r.mu.Unlock()
-		if finalResponse != "" {
-			publishImages(finalResponse)
-		} else {
-			publishImages(streamedText.String())
+		previewText := finalResponse
+		if previewText == "" {
+			previewText = streamedText.String()
 		}
+		publishImages(previewText)
+		publishPreviews(collectModelPreviews(r.store, project.ID, effectiveWorkDir, generationStarted, previewText))
 		reviewErr := r.finishDiagramReview(runCtx, watch, titleModel{providerID, cliModel, effort})
 		if runCtx.Err() != nil {
 			saveAssistant(strings.TrimSpace(streamedText.String()), "Stopped")
@@ -1105,6 +1166,7 @@ func (r *Runner) CancelAll() {
 		r.computer.Close()
 	}
 	cleanupAllAgyMCPServers()
+	cleanupAllCodexHooks()
 }
 
 func (r *Runner) chatIDForRun(runID string) string {
@@ -1176,6 +1238,8 @@ func claudeSessionArgs(resumeID, forkSession, forkAt string) []string {
 
 func parseProviderStreamLines(providerID, runID, line string, claudeMessageUUID *string) ([]StreamEvent, bool) {
 	switch providerID {
+	case "openai":
+		return parseCodexStreamLinesWithStatus(runID, line, nil)
 	case "claude":
 		return parseClaudeStreamLinesWithStatus(runID, line, claudeMessageUUID)
 	case "cursor":
@@ -1906,6 +1970,9 @@ func summarizeToolParams(params map[string]any) string {
 func findProviderCommand(providerID string) (string, []string, error) {
 	if providerID == "cursor" {
 		return findCursorCommand()
+	}
+	if providerID == "openai" {
+		return findCodexCommand()
 	}
 	bin, err := findProviderBinary(providerID)
 	return bin, nil, err

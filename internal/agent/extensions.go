@@ -87,6 +87,8 @@ func defaultFetchProviderExtensions(providerID string) ProviderExtensions {
 		return inspectClaudeExtensions(home)
 	case "cursor":
 		return inspectCursorExtensions(home)
+	case "openai":
+		return inspectOpenAIExtensions(home)
 	default:
 		return inspectGeminiExtensions(home)
 	}
@@ -727,6 +729,359 @@ func scanGeminiPlugins(home string) ([]MCPServerInfo, []SkillInfo) {
 				m.Status, m.Detail = checkConfigMCPHealth(m)
 			}
 			mcps = append(mcps, m)
+		}
+	}
+	return mcps, skills
+}
+
+// --- OpenAI (codex) ---
+
+func inspectOpenAIExtensions(home string) ProviderExtensions {
+	res := ProviderExtensions{
+		ProviderID: "openai",
+		MCPs:       []MCPServerInfo{},
+		Skills:     []SkillInfo{},
+	}
+
+	codexDir := filepath.Join(home, ".codex")
+	configPath := filepath.Join(codexDir, "config.toml")
+	configMCPs := readCodexConfigTOMLMCPs(configPath, "~/.codex/config.toml")
+	seenMCP := map[string]struct{}{}
+
+	if bin, prefixArgs, err := findCodexCommand(); err == nil {
+		args := append(append([]string(nil), prefixArgs...), "mcp", "list", "--json")
+		out, cmdErr := runHiddenCommand(15*time.Second, home, bin, args...)
+		parsed, parseErr := parseCodexMCPListJSON(out)
+		if parseErr == nil {
+			for i := range parsed {
+				if parsed[i].Status == ExtensionStatusActive {
+					parsed[i].Status, parsed[i].Detail = checkConfigMCPHealth(parsed[i])
+				}
+				seenMCP[strings.ToLower(parsed[i].Name)] = struct{}{}
+			}
+			res.MCPs = append(res.MCPs, parsed...)
+		} else if cmdErr != nil {
+			res.Error = fmt.Sprintf("codex mcp list failed: %v", cmdErr)
+		}
+	} else {
+		res.Error = err.Error()
+	}
+
+	if len(res.MCPs) == 0 && len(configMCPs) > 0 {
+		for _, m := range configMCPs {
+			if _, dup := seenMCP[strings.ToLower(m.Name)]; dup {
+				continue
+			}
+			if m.Status != ExtensionStatusDisabled {
+				m.Status, m.Detail = checkConfigMCPHealth(m)
+			}
+			seenMCP[strings.ToLower(m.Name)] = struct{}{}
+			res.MCPs = append(res.MCPs, m)
+		}
+	}
+
+	// Skills: user ~/.codex/skills, built-in ~/.codex/skills/.system, and cached plugins.
+	seenSkills := map[string]struct{}{}
+	addSkills := func(list []SkillInfo) {
+		for _, sk := range list {
+			key := strings.ToLower(sk.Name)
+			if _, dup := seenSkills[key]; !dup {
+				seenSkills[key] = struct{}{}
+				res.Skills = append(res.Skills, sk)
+			}
+		}
+	}
+	addSkills(scanSkillsDir(filepath.Join(codexDir, "skills"), "~/.codex/skills"))
+	addSkills(scanSkillsDir(filepath.Join(codexDir, "skills", ".system"), "built-in"))
+	pluginMCPs, pluginSkills := scanCodexCachedPlugins(codexDir, configPath)
+	for _, m := range pluginMCPs {
+		if _, dup := seenMCP[strings.ToLower(m.Name)]; dup {
+			continue
+		}
+		seenMCP[strings.ToLower(m.Name)] = struct{}{}
+		res.MCPs = append(res.MCPs, m)
+	}
+	addSkills(pluginSkills)
+
+	return res
+}
+
+func parseCodexMCPListJSON(raw []byte) ([]MCPServerInfo, error) {
+	trimmed := strings.TrimSpace(stripANSI(string(raw)))
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty codex mcp list output")
+	}
+	start := strings.IndexByte(trimmed, '[')
+	end := strings.LastIndexByte(trimmed, ']')
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("no JSON array in codex mcp list output")
+	}
+	var entries []struct {
+		Name           string `json:"name"`
+		Enabled        bool   `json:"enabled"`
+		DisabledReason string `json:"disabled_reason"`
+		AuthStatus     string `json:"auth_status"`
+		Transport      *struct {
+			Type    string   `json:"type"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			URL     string   `json:"url"`
+		} `json:"transport"`
+	}
+	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &entries); err != nil {
+		return nil, err
+	}
+
+	out := make([]MCPServerInfo, 0, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || isInternalSteelMCPName(name) {
+			continue
+		}
+		transport := ""
+		target := ""
+		if entry.Transport != nil {
+			t := strings.ToLower(strings.TrimSpace(entry.Transport.Type))
+			switch t {
+			case "streamable_http", "http":
+				transport = "http"
+			case "sse":
+				transport = "sse"
+			case "stdio":
+				transport = "stdio"
+			default:
+				transport = t
+			}
+			if u := strings.TrimSpace(entry.Transport.URL); u != "" {
+				target = u
+				if transport == "" {
+					transport = "http"
+				}
+			} else if cmd := strings.TrimSpace(entry.Transport.Command); cmd != "" {
+				parts := append([]string{cmd}, entry.Transport.Args...)
+				target = strings.Join(parts, " ")
+				if transport == "" {
+					transport = "stdio"
+				}
+			}
+		}
+
+		status := ExtensionStatusActive
+		detail := "Enabled"
+		if !entry.Enabled {
+			status = ExtensionStatusDisabled
+			detail = strings.TrimSpace(entry.DisabledReason)
+			if detail == "" {
+				detail = "Disabled"
+			}
+		} else {
+			authLow := strings.ToLower(strings.TrimSpace(entry.AuthStatus))
+			if strings.Contains(authLow, "not_logged_in") || strings.Contains(authLow, "unauthenticated") || strings.Contains(authLow, "expired") {
+				status = ExtensionStatusError
+				detail = "Needs authentication"
+			}
+		}
+
+		out = append(out, MCPServerInfo{
+			Name:      name,
+			Transport: transport,
+			Target:    target,
+			Source:    "~/.codex/config.toml",
+			Status:    status,
+			Detail:    detail,
+		})
+	}
+	return out, nil
+}
+
+// readCodexConfigTOMLMCPs parses top-level `[mcp_servers.<name>]` entries from ~/.codex/config.toml as a fallback.
+func readCodexConfigTOMLMCPs(path, source string) map[string]MCPServerInfo {
+	out := map[string]MCPServerInfo{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	type rawSrv struct {
+		command  string
+		url      string
+		disabled bool
+	}
+	servers := map[string]*rawSrv{}
+	current := ""
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			current = ""
+			if rest, ok := strings.CutPrefix(sec, "mcp_servers."); ok && !strings.Contains(rest, ".") {
+				name := trimYAMLQuotes(rest)
+				if name != "" && !isInternalSteelMCPName(name) {
+					current = name
+					if servers[name] == nil {
+						servers[name] = &rawSrv{}
+					}
+				}
+			}
+			continue
+		}
+		if current == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "command":
+			servers[current].command = trimYAMLQuotes(val)
+		case "url":
+			servers[current].url = trimYAMLQuotes(val)
+		case "enabled":
+			if strings.EqualFold(val, "false") {
+				servers[current].disabled = true
+			}
+		case "disabled":
+			if strings.EqualFold(val, "true") {
+				servers[current].disabled = true
+			}
+		}
+	}
+	for name, srv := range servers {
+		transport := ""
+		target := ""
+		if srv.url != "" {
+			transport = "http"
+			target = srv.url
+		} else if srv.command != "" {
+			transport = "stdio"
+			target = srv.command
+		}
+		status := ExtensionStatusUnknown
+		detail := ""
+		if srv.disabled {
+			status = ExtensionStatusDisabled
+			detail = "Disabled"
+		}
+		out[name] = MCPServerInfo{
+			Name:      name,
+			Transport: transport,
+			Target:    target,
+			Source:    source,
+			Status:    status,
+			Detail:    detail,
+		}
+	}
+	return out
+}
+
+func readCodexPluginStates(configPath string) map[string]bool {
+	states := map[string]bool{}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return states
+	}
+	current := ""
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			current = ""
+			if rest, ok := strings.CutPrefix(sec, "plugins."); ok {
+				current = trimYAMLQuotes(rest)
+			}
+			continue
+		}
+		if current == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "enabled") {
+			states[strings.ToLower(current)] = strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+	}
+	return states
+}
+
+func scanCodexCachedPlugins(codexDir, configPath string) ([]MCPServerInfo, []SkillInfo) {
+	cacheRoot := filepath.Join(codexDir, "plugins", "cache")
+	marketplaces, err := os.ReadDir(cacheRoot)
+	if err != nil {
+		return nil, nil
+	}
+	pluginStates := readCodexPluginStates(configPath)
+
+	var mcps []MCPServerInfo
+	var skills []SkillInfo
+	for _, mp := range marketplaces {
+		if !mp.IsDir() || strings.HasPrefix(mp.Name(), ".") {
+			continue
+		}
+		mpDir := filepath.Join(cacheRoot, mp.Name())
+		plugins, err := os.ReadDir(mpDir)
+		if err != nil {
+			continue
+		}
+		for _, pl := range plugins {
+			if !pl.IsDir() || strings.HasPrefix(pl.Name(), ".") {
+				continue
+			}
+			pluginDir := filepath.Join(mpDir, pl.Name())
+			versions, err := os.ReadDir(pluginDir)
+			if err != nil {
+				continue
+			}
+			var bestVersion string
+			var bestMod time.Time
+			for _, ver := range versions {
+				if !ver.IsDir() || strings.HasPrefix(ver.Name(), ".") {
+					continue
+				}
+				info, err := ver.Info()
+				if err != nil {
+					continue
+				}
+				if bestVersion == "" || info.ModTime().After(bestMod) {
+					bestVersion = ver.Name()
+					bestMod = info.ModTime()
+				}
+			}
+			if bestVersion == "" {
+				continue
+			}
+			pluginKey := strings.ToLower(pl.Name() + "@" + mp.Name())
+			disabled := false
+			if en, exists := pluginStates[pluginKey]; exists && !en {
+				disabled = true
+			}
+			verDir := filepath.Join(pluginDir, bestVersion)
+			source := "plugin:" + pl.Name()
+			for _, sk := range scanSkillsDir(filepath.Join(verDir, "skills"), source) {
+				if disabled && sk.Status == ExtensionStatusActive {
+					sk.Status = ExtensionStatusDisabled
+					sk.Detail = "Plugin disabled"
+				}
+				skills = append(skills, sk)
+			}
+			for _, m := range readMCPConfigFile(filepath.Join(verDir, ".mcp.json"), source) {
+				if disabled {
+					m.Status = ExtensionStatusDisabled
+					m.Detail = "Plugin disabled"
+				} else if m.Status != ExtensionStatusDisabled {
+					m.Status, m.Detail = checkConfigMCPHealth(m)
+				}
+				mcps = append(mcps, m)
+			}
 		}
 	}
 	return mcps, skills

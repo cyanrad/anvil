@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -351,6 +352,47 @@ func execTitleAgent(ctx context.Context, model titleModel, prompt string) []byte
 		return nil
 	}
 	defer os.RemoveAll(dir)
+
+	if model.provider == "openai" {
+		outFile := filepath.Join(dir, "last.txt")
+		args = append(args,
+			"exec",
+			"--ephemeral",
+			"--skip-git-repo-check",
+			"--sandbox", "read-only",
+			"--model", model.model,
+			"-o", outFile,
+		)
+		if model.effort != "" {
+			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", string(model.effort)))
+		}
+		args = append(args, "-")
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader(prompt)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+		cmd.WaitDelay = 2 * time.Second
+		cmd.Cancel = func() error {
+			killProcessTree(cmd.Process.Pid)
+			return cmd.Process.Kill()
+		}
+		stdout, err := cmd.Output()
+		if err != nil {
+			return nil
+		}
+		text := ""
+		if raw, readErr := os.ReadFile(outFile); readErr == nil && len(bytes.TrimSpace(raw)) > 0 {
+			text = strings.TrimSpace(string(raw))
+		} else {
+			text = strings.TrimSpace(string(stdout))
+		}
+		if text == "" {
+			return nil
+		}
+		wrapped, _ := json.Marshal(map[string]string{"response": text})
+		return wrapped
+	}
+
 	args = append(args, "-p", prompt, "--model", model.model, "--output-format", "json")
 	switch model.provider {
 	case "claude":

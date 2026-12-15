@@ -778,7 +778,8 @@ func isMutatingFileToolName(name string) bool {
 		"notebookedit", "notebook_edit", "delete", "delete_file",
 		"write_file", "edit_file", "write_to_file",
 		"replace_file_content", "multi_replace_file_content",
-		"apply_patch", "applypatch", "patch_file":
+		"apply_patch", "applypatch", "patch_file",
+		"filesystemwrite", "file_change":
 		return true
 	default:
 		return false
@@ -787,7 +788,8 @@ func isMutatingFileToolName(name string) bool {
 
 func isShellToolName(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "shell", "bash", "run_command", "terminal", "execute_command":
+	case "shell", "bash", "run_command", "terminal", "execute_command",
+		"exec_command", "shell_command", "command_execution":
 		return true
 	default:
 		return false

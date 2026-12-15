@@ -18,6 +18,7 @@ import (
 var nativeImageTools = map[string]string{
 	"gemini": "image-generator subagent",
 	"cursor": "GenerateImage tool",
+	"openai": "image_gen tool",
 }
 
 var imageMentionRE = regexp.MustCompile(`(?i)(?:^|[\s(\[])#image(?:$|[\s.,!?;:)\]])`)
@@ -32,7 +33,7 @@ func buildImageGenerationPromptPrefix(providerID, prompt string) string {
 
 func isImageTool(name, summary string) bool {
 	switch strings.ToLower(name) {
-	case "generateimage", "generate_image", "image-generator":
+	case "generateimage", "generate_image", "image-generator", "image_gen", "imagegen", "image_generation", "image_gen.imagegen":
 		return true
 	case "invoke_subagent":
 		return strings.Contains(strings.ToLower(summary), "image-generator")
@@ -67,6 +68,10 @@ func newImageCollector(provider, workDir string, started time.Time) *imageCollec
 			roots = append(roots, filepath.Join(home, ".cursor", "projects"), filepath.Join(home, ".cursor", "assets"))
 		case "gemini":
 			roots = append(roots, filepath.Join(home, ".gemini"))
+		case "openai":
+			if codexHome := codexHomeDir(); codexHome != "" {
+				roots = append(roots, codexHome)
+			}
 		}
 	}
 	return &imageCollector{roots: roots, started: started, seen: make(map[[32]byte]bool)}
@@ -89,7 +94,7 @@ func (c *imageCollector) collect(st *store.Store, projectID, output string) []st
 		if decoded, err := url.PathUnescape(path); err == nil {
 			path = decoded
 		}
-		data := c.read(filepath.FromSlash(path))
+		data := readGeneratedFile(c.roots, c.started, filepath.FromSlash(path))
 		if len(data) == 0 {
 			continue
 		}
@@ -106,12 +111,12 @@ func (c *imageCollector) collect(st *store.Store, projectID, output string) []st
 	return images
 }
 
-func (c *imageCollector) read(path string) []byte {
+func readGeneratedFile(roots []string, started time.Time, path string) []byte {
 	const limit = 20 << 20
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(c.roots[0], path)
+		path = filepath.Join(roots[0], path)
 	}
-	for _, root := range c.roots {
+	for _, root := range roots {
 		rel, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
@@ -122,7 +127,7 @@ func (c *imageCollector) read(path string) []byte {
 		}
 		defer f.Close()
 		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > limit || info.ModTime().Before(c.started) {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > limit || info.ModTime().Before(started) {
 			return nil
 		}
 		data, err := io.ReadAll(io.LimitReader(f, limit+1))

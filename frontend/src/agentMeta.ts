@@ -105,6 +105,11 @@ export const PROVIDER_META: Record<string, VisualMeta> = {
     color: '#9ca3af',
     glow: 'rgba(156, 163, 175, 0.36)',
   },
+  openai: {
+    label: 'OpenAI',
+    color: '#34d399',
+    glow: 'rgba(52, 211, 153, 0.4)',
+  },
 };
 
 export const EFFORT_META: Record<string, VisualMeta> = {
@@ -132,6 +137,11 @@ export const EFFORT_META: Record<string, VisualMeta> = {
     label: 'Max',
     color: '#fb923c',
     glow: 'rgba(251, 146, 60, 0.42)',
+  },
+  ultra: {
+    label: 'Ultra',
+    color: '#f472b6',
+    glow: 'rgba(244, 114, 182, 0.42)',
   },
 };
 

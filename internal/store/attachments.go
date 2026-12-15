@@ -89,6 +89,32 @@ func SaveGeneratedImage(s *Store, projectID, filename string, data []byte) (Chat
 	return s.saveAttachmentBytes(projectID, name, data, ext, mime)
 }
 
+// ModelMIME identifies the single-file formats supported by the chat viewer.
+func ModelMIME(filename string) string {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".glb":
+		return "model/gltf-binary"
+	case ".gltf":
+		return "model/gltf+json"
+	case ".obj":
+		return "model/obj"
+	case ".stl":
+		return "model/stl"
+	}
+	return ""
+}
+
+func SaveGeneratedModel(s *Store, projectID, filename string, data []byte) (ChatAttachment, error) {
+	if err := s.ensureProjectExists(projectID); err != nil {
+		return ChatAttachment{}, err
+	}
+	mime := ModelMIME(filename)
+	if mime == "" {
+		return ChatAttachment{}, fmt.Errorf("%w: unsupported model format", ErrInvalidInput)
+	}
+	return s.saveAttachmentBytes(projectID, filename, data, strings.ToLower(filepath.Ext(filename)), mime)
+}
+
 func (s *Store) saveAttachmentBytes(projectID, filename string, data []byte, detectedExt, mimeType string) (ChatAttachment, error) {
 	if len(data) == 0 {
 		return ChatAttachment{}, fmt.Errorf("%w: empty attachment data", ErrInvalidInput)
