@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -567,7 +568,8 @@ func summarizeCodexFileChanges(changes []codexFilePatch) (toolName, summary, out
 		}
 		p := strings.TrimSpace(ch.Path)
 		if p != "" {
-			names = append(names, filepath.Base(p))
+			// Separator-agnostic basename: Codex reports native paths, which may be Windows-style.
+			names = append(names, path.Base(strings.ReplaceAll(p, `\`, "/")))
 			if k != "" {
 				lines = append(lines, k+" "+p)
 			} else {

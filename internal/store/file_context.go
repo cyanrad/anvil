@@ -36,7 +36,8 @@ type FileContextPage struct {
 // NormalizeFileContextPath converts absolute or relative paths inside projectFolder into
 // a clean, slash-separated repo-relative path (e.g. "internal/agent/agent.go").
 func NormalizeFileContextPath(projectFolder, rawPath string) string {
-	trimmed := strings.TrimSpace(rawPath)
+	// Agents may report Windows-style separators on any OS; treat them as separators so every spelling maps to one key.
+	trimmed := strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/")
 	if trimmed == "" {
 		return ""
 	}

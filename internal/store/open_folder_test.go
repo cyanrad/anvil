@@ -23,8 +23,8 @@ func TestOpenProjectFolderValidatesAndLaunches(t *testing.T) {
 	prev := openFolderCmdFn
 	openFolderCmdFn = func(dir string) *exec.Cmd {
 		openedDir = dir
-		// Use a fast no-op command available on the current OS.
-		return exec.Command("cmd", "/c", "exit", "0")
+		// Re-run this test binary with no tests selected: a fast no-op that exists on every OS.
+		return exec.Command(os.Args[0], "-test.run=^$")
 	}
 	t.Cleanup(func() { openFolderCmdFn = prev })
 
